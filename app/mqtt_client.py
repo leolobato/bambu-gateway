@@ -256,6 +256,47 @@ def build_ams_filament_setting(
     return {"print": payload}
 
 
+_U32_MAX = 0xFFFFFFFF
+
+
+def _is_u32(value: object) -> bool:
+    # bool is an int subclass; a True/False here is malformed, not a code.
+    return (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and 0 <= value <= _U32_MAX
+    )
+
+
+def parse_hms_entries(raw: object) -> list[HMSCode]:
+    """Parse an MQTT ``hms`` array into :class:`HMSCode` entries.
+
+    Firmware reports each entry as two unsigned 32-bit words, e.g. an H2S
+    sends ``{"attr": 83887360, "code": 65543}``. Those become the full
+    16-char identifier (``attr`` word + ``code`` word, zero-padded hex —
+    ``"0500050000010007"``) in ``attr``, which is what the HMS description
+    table is keyed by, and the 8-char ``code`` word in ``code``. String
+    pairs are kept as-is. Anything else (mixed types, bools, negative or
+    >32-bit ints, non-dict entries) is skipped.
+    """
+    parsed: list[HMSCode] = []
+    if not isinstance(raw, list):
+        return parsed
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        attr = entry.get("attr")
+        code = entry.get("code")
+        if isinstance(attr, str) and isinstance(code, str):
+            parsed.append(HMSCode(attr=attr, code=code))
+        elif _is_u32(attr) and _is_u32(code):
+            parsed.append(HMSCode(
+                attr=f"{attr:08X}{code:08X}",
+                code=f"{code:08X}",
+            ))
+    return parsed
+
+
 def apply_print_payload(
     status: "PrinterStatus",
     print_info: dict,
@@ -347,17 +388,7 @@ def apply_print_payload(
             job.gcode_start_time = str(print_info["gcode_start_time"])
 
     if "hms" in print_info:
-        raw = print_info["hms"]
-        parsed_hms: list[HMSCode] = []
-        if isinstance(raw, list):
-            for entry in raw:
-                if not isinstance(entry, dict):
-                    continue
-                attr = entry.get("attr")
-                code = entry.get("code")
-                if isinstance(attr, str) and isinstance(code, str):
-                    parsed_hms.append(HMSCode(attr=attr, code=code))
-        status.hms_codes = parsed_hms
+        status.hms_codes = parse_hms_entries(print_info["hms"])
 
     err_raw = print_info.get("print_error")
     if err_raw is None:
@@ -1090,11 +1121,7 @@ class BambuMQTTClient:
                 raw = print_info["hms"]
                 if isinstance(raw, list):
                     prev_attrs = {c.attr for c in self._status.hms_codes}
-                    new_attrs = {
-                        entry.get("attr")
-                        for entry in raw
-                        if isinstance(entry, dict) and isinstance(entry.get("attr"), str)
-                    }
+                    new_attrs = {c.attr for c in parse_hms_entries(raw)}
                     if prev_attrs != new_attrs:
                         logger.info(
                             "Printer %s HMS codes changed: %s -> %s",
