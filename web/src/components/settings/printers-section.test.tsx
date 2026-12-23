@@ -1,11 +1,18 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { PrintersSection } from './printers-section';
 
 vi.mock('@/lib/api/printer-configs', () => ({
   listPrinterConfigs: vi.fn(),
   deletePrinterConfig: vi.fn(),
+  createPrinterConfig: vi.fn(),
+}));
+
+vi.mock('@/lib/api/slicer-profiles', () => ({
+  getSlicerMachines: vi.fn().mockResolvedValue([]),
+  getSlicerPlateTypes: vi.fn().mockResolvedValue([]),
 }));
 
 vi.mock('@/lib/api/printers', () => ({
@@ -21,7 +28,7 @@ vi.mock('@/lib/api/printer-commands', () => ({
 }));
 
 import { getAms } from '@/lib/api/ams';
-import { listPrinterConfigs } from '@/lib/api/printer-configs';
+import { createPrinterConfig, listPrinterConfigs } from '@/lib/api/printer-configs';
 import { listPrinters } from '@/lib/api/printers';
 
 function renderSection() {
@@ -40,6 +47,29 @@ afterEach(() => {
 });
 
 describe('PrintersSection', () => {
+  test('labels errors and restores focus on dismissal without saving', async () => {
+    const user = userEvent.setup();
+    vi.mocked(listPrinterConfigs).mockResolvedValue({ printers: [] });
+    vi.mocked(listPrinters).mockResolvedValue({ printers: [] });
+    renderSection();
+
+    const add = screen.getByRole('button', { name: 'Add Printer' });
+    await user.click(add);
+    const dialog = within(await screen.findByRole('dialog', { name: 'Add Printer' }));
+    const serial = dialog.getByLabelText(/Serial/);
+    await user.click(serial);
+    await user.tab();
+    expect(serial).toBeInvalid();
+    expect(serial).toHaveAccessibleDescription('Required');
+
+    await user.type(serial, 'P01');
+    expect(serial).toBeValid();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(add).toHaveFocus());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(createPrinterConfig).not.toHaveBeenCalled();
+  });
+
   test('renders AMS auto refill in each configured printer row', async () => {
     vi.mocked(listPrinterConfigs).mockResolvedValue({
       printers: [
