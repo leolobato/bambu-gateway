@@ -50,6 +50,7 @@ test('native HLS starts once, handles autoplay denial, playback, stalls and gene
     expect.objectContaining({ method: 'POST' }));
   const video = screen.getByLabelText('Printer camera') as HTMLVideoElement;
   expect(video.src).toContain('/first/index.m3u8');
+  expect(screen.queryByText(/Buffered video may lag/i)).toBeNull();
   expect(video.playsInline && video.muted).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: 'Tap to play' }));
   expect(video.play).toHaveBeenCalledTimes(2);

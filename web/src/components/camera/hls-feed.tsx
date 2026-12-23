@@ -210,7 +210,6 @@ function Viewer({ printerId, onRetry }: { printerId: string; onRetry: () => void
           )}
         </div>
       )}
-      {!failure && <p>Buffered video may lag behind printer status.</p>}
     </div>
   );
 }
