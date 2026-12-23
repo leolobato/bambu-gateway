@@ -75,10 +75,15 @@ function Viewer({ printerId, onRetry }: { printerId: string; onRetry: () => void
       let current = true;
       let hls: Hls | undefined;
       let position = element.currentTime;
+      let returnCheck: number | undefined;
+      let resumeUntil = 0;
+      let inFullscreen = false;
+      let lastAdvance = 0;
       const playing = () => {
-        if (element.currentTime !== position) {
+        if (!element.paused && element.currentTime !== position) {
           position = element.currentTime;
-          progress = performance.now();
+          lastAdvance = performance.now();
+          progress = lastAdvance;
           setLabel('Playing');
         }
       };
@@ -112,12 +117,55 @@ function Viewer({ printerId, onRetry }: { printerId: string; onRetry: () => void
           setBlocked(true);
         });
       };
+      // Safari can pause the video on either side of webkitendfullscreen.
+      // Only resume during that transition, never after a denied autoplay.
+      const resumeInline = () => {
+        if (current && !document.hidden && !paused && element.paused &&
+            performance.now() < resumeUntil) {
+          play.current();
+        }
+      };
+      const enteredFullscreen = () => {
+        inFullscreen = true;
+        resumeUntil = 0;
+        window.clearTimeout(returnCheck);
+      };
+      const returnedInline = () => {
+        inFullscreen = false;
+        if (document.hidden || paused) return;
+        const returned = performance.now();
+        resumeUntil = returned + 1200;
+        progress = returned;
+        resumeInline();
+        window.clearTimeout(returnCheck);
+        // Some WebKit versions keep a stalled decoder even after play().
+        // Reattach the same live playlist once if no frames advance.
+        returnCheck = window.setTimeout(() => {
+          if (current && !document.hidden && !paused && !inFullscreen &&
+              (element.paused || lastAdvance <= returned)) {
+            attach(id, selected);
+          }
+        }, 3500);
+      };
+      const fullscreenChanged = () => {
+        if (document.fullscreenElement === wrapper.current) enteredFullscreen();
+        else if (inFullscreen) returnedInline();
+      };
+      element.addEventListener('webkitbeginfullscreen', enteredFullscreen);
+      element.addEventListener('webkitendfullscreen', returnedInline);
+      element.addEventListener('pause', resumeInline);
+      document.addEventListener('fullscreenchange', fullscreenChanged);
       element.addEventListener('playing', playing);
       element.addEventListener('timeupdate', playing);
       element.addEventListener('waiting', waiting);
       element.addEventListener('error', error);
       release = () => {
         current = false;
+        window.clearTimeout(returnCheck);
+        element.removeEventListener('webkitbeginfullscreen', enteredFullscreen);
+        element.removeEventListener('webkitendfullscreen', returnedInline);
+        element.removeEventListener('pause', resumeInline);
+        document.removeEventListener('fullscreenchange', fullscreenChanged);
         element.removeEventListener('playing', playing);
         element.removeEventListener('timeupdate', playing);
         element.removeEventListener('waiting', waiting);
