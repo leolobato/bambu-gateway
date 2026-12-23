@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -127,7 +128,7 @@ class CameraInfo(BaseModel):
     chamber_light: ChamberLightInfo | None = None
 
 
-class PrinterStatus(BaseModel):
+class PrinterSnapshot(BaseModel):
     """Full status snapshot for a single printer."""
 
     id: str
@@ -151,7 +152,25 @@ class PrinterStatus(BaseModel):
     hms_codes: list[HMSCode] = []
     print_error: int = 0  # non-zero when the printer auto-paused/stopped on an error
     error_message: str | None = None  # human-readable reason when paused/stopped at an error
+
+
+class PrinterStatus(PrinterSnapshot):
     camera: CameraInfo | None = None
+
+
+class WebCameraInfo(BaseModel):
+    transport: Literal["tcp_jpeg", "rtsps"]
+    playback: Literal["mjpeg", "hls"] | None
+    chamber_light: ChamberLightInfo
+    unavailable: Literal["disabled", "dependency", "address", "trust", "model"] | None = None
+
+
+class WebPrinterStatus(PrinterSnapshot):
+    camera: WebCameraInfo | None = None
+
+
+class WebPrinterListResponse(BaseModel):
+    printers: list[WebPrinterStatus]
 
 
 class CameraStatusResponse(BaseModel):
@@ -159,13 +178,14 @@ class CameraStatusResponse(BaseModel):
 
     `state` is one of: ``unsupported``, ``idle``, ``connecting``,
     ``streaming``, ``failed``. ``unsupported`` is returned for printers
-    without a camera or with the ``rtsps`` transport (no proxy is created
-    for those, so there is no internal state to report).
+    without an eligible web playback method.
     """
 
     state: str
     error: str | None = None
     last_frame_at: float | None = None
+    playback: Literal["mjpeg", "hls"] | None = None
+    generation: str | None = None
 
 
 # --- API response models ---
@@ -525,6 +545,7 @@ class SetAmsFilamentRequest(BaseModel):
 
 
 class CapabilitiesResponse(BaseModel):
+    rtsps_camera: bool = False
     push: bool
     live_activities: bool
     cloud: bool = False

@@ -7,10 +7,14 @@ import json
 import logging
 import time
 from collections.abc import Callable
+from pathlib import Path
 
 from app.camera_proxy import CameraProxy
 from app.config import PrinterConfig
-from app.models import CameraInfo, ChamberLightInfo, PrinterStatus
+from app import hls_camera
+from app.models import (
+    CameraInfo, ChamberLightInfo, PrinterStatus, WebCameraInfo, WebPrinterStatus,
+)
 from app.mqtt_client import (
     VIRTUAL_TRAY_DEPUTY_ID,
     VIRTUAL_TRAY_MAIN_ID,
@@ -74,10 +78,17 @@ class PrinterService:
         printer_configs: list[PrinterConfig],
         status_change_callback=None,
         cloud_mode: bool = False,
+        camera_pins_path: Path | None = None,
     ) -> None:
         self._configs: dict[str, PrinterConfig] = {}
         self._clients: dict[str, BambuMQTTClient] = {}
         self._proxies: dict[str, CameraProxy] = {}
+        self._pins_path = camera_pins_path
+        self._pins = hls_camera.read_pins(camera_pins_path)
+        self.hls_enabled = camera_pins_path is not None and hls_camera.installed()
+        self._hls: dict[str, hls_camera.HlsCameraSession] = {}
+        self._capacity = asyncio.Semaphore(1)
+        self._stopping: set[asyncio.Task] = set()
         self._status_change_callback = status_change_callback
         self._cloud_mode = cloud_mode
         self._cloud_host = None
@@ -345,6 +356,7 @@ class PrinterService:
         In cloud mode the same diff is applied to the cloud-client registry
         instead (in place, so app.state and the EventPump handlers see it).
         """
+        self._sync_cameras(new_configs)
         if self._cloud_mode:
             self._sync_cloud_printers(new_configs)
             return
@@ -363,9 +375,6 @@ class PrinterService:
             del self._clients[serial]
             del self._configs[serial]
             self._print_brokers.pop(serial, None)
-            proxy = self._proxies.pop(serial, None)
-            if proxy is not None:
-                asyncio.create_task(proxy.stop())
 
         for serial in to_check:
             old = self._configs[serial]
@@ -379,9 +388,6 @@ class PrinterService:
                 if self._status_change_callback is not None:
                     new_client.set_status_change_callback(self._status_change_callback)
                 self._clients[serial] = new_client
-                proxy = self._proxies.pop(serial, None)
-                if proxy is not None:
-                    asyncio.create_task(proxy.stop())
             else:
                 # Non-connection fields changed (name, machine_model, etc.)
                 self._configs[serial] = new
@@ -463,9 +469,6 @@ class PrinterService:
         if client is not None:
             logger.info("Removing LAN printer %s", serial)
             client.stop()
-            proxy = self._proxies.pop(serial, None)
-            if proxy is not None:
-                asyncio.create_task(proxy.stop())
 
     def _ensure_lan_client(
         self, serial: str, cfg: PrinterConfig, old_cfg: PrinterConfig | None,
@@ -488,9 +491,6 @@ class PrinterService:
             if self._status_change_callback is not None:
                 new_client.set_status_change_callback(self._status_change_callback)
             self._clients[serial] = new_client
-            proxy = self._proxies.pop(serial, None)
-            if proxy is not None:
-                asyncio.create_task(proxy.stop())
         elif old_cfg.name != cfg.name:
             display = cfg.name or f"Printer {serial[-4:]}"
             with existing._lock:
@@ -557,12 +557,85 @@ class PrinterService:
         """Return the MQTT client for a printer, or None if not found."""
         return self._clients.get(printer_id)
 
+    def _web_camera(self, config: PrinterConfig | None) -> WebCameraInfo | None:
+        if not config or not config.ip or not config.access_code:
+            return None
+        model = " ".join(config.machine_model.upper().split())
+        p2s = model in {"P2S", "BAMBU LAB P2S", "GM049"}
+        transport = "rtsps" if p2s else _classify_camera_transport(model)
+        if not transport:
+            return None
+        client = self._clients.get(config.serial)
+        light = ChamberLightInfo(on=client.chamber_light_on if client else False)
+        reason = None
+        if transport == "tcp_jpeg":
+            playback = "mjpeg"
+        else:
+            if not p2s:
+                reason = "model"
+            elif self._pins_path is None:
+                reason = "disabled"
+            elif not self.hls_enabled:
+                reason = "dependency"
+            elif not hls_camera.private_address(config.ip):
+                reason = "address"
+            elif config.serial not in self._pins:
+                reason = "trust"
+            playback = None if reason else "hls"
+        return WebCameraInfo(transport=transport, playback=playback,
+                             chamber_light=light, unavailable=reason)
+
+    def web_statuses(self) -> list[WebPrinterStatus]:
+        return [
+            WebPrinterStatus(**status.model_dump(exclude={"camera"}),
+                             camera=self._web_camera(self._configs.get(status.id)))
+            for status in self.get_all_statuses()
+        ]
+
+    def _hls_source(self, config: PrinterConfig | None) -> hls_camera.Source | None:
+        camera = self._web_camera(config)
+        if config and camera and camera.playback == "hls":
+            return hls_camera.Source(config.ip, config.access_code, self._pins[config.serial])
+        return None
+
+    def get_hls_session(self, serial: str, *, create: bool = False):
+        session = self._hls.get(serial)
+        if not session and create:
+            source = self._hls_source(self._configs.get(serial))
+            if source:
+                session = self._hls[serial] = hls_camera.HlsCameraSession(source, self._capacity)
+        return session
+
+    def hls_supported(self, serial: str) -> bool:
+        return self._hls_source(self._configs.get(serial)) is not None
+
+    def _sync_cameras(self, configs: list[PrinterConfig]):
+        self._pins = hls_camera.read_pins(self._pins_path)
+        by_serial = {c.serial: c for c in configs}
+        for serial, session in list(self._hls.items()):
+            if session.source != self._hls_source(by_serial.get(serial)):
+                session.revoke()
+                del self._hls[serial]
+                self._track_stop(session)
+        for serial, proxy in list(self._proxies.items()):
+            new = by_serial.get(serial)
+            old = self._configs.get(serial)
+            if (not new or not old or (new.ip, new.access_code) != (old.ip, old.access_code)
+                    or _classify_camera_transport(new.machine_model) != "tcp_jpeg"):
+                del self._proxies[serial]
+                self._track_stop(proxy)
+
+    def _track_stop(self, camera):
+        task = asyncio.create_task(camera.stop())
+        self._stopping.add(task)
+        task.add_done_callback(self._stopping.discard)
+
     def get_camera_proxy(self, printer_id: str) -> CameraProxy | None:
         """Return (and lazily create) the camera proxy for a printer.
 
         Returns None when the printer is unknown, has no IP/access code, or
         its transport isn't `tcp_jpeg`. RTSPS-family printers always return
-        None — those are handled by a separate transcode pipeline (future).
+        None here. Eligible P2S cameras use get_hls_session instead.
         """
         if printer_id in self._proxies:
             return self._proxies[printer_id]
@@ -579,6 +652,12 @@ class PrinterService:
     async def stop_async(self) -> None:
         """Stop all MQTT clients and camera proxies. Safe to call from async code."""
         self.stop()
+        for session in self._hls.values():
+            session.revoke()
+            self._track_stop(session)
+        self._hls.clear()
+        if self._stopping:
+            await asyncio.gather(*self._stopping, return_exceptions=True)
         metadata_tasks = list(self._cloud_metadata_tasks.values())
         self._cloud_metadata_tasks.clear()
         for task in metadata_tasks:

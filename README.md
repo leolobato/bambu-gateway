@@ -92,7 +92,7 @@ or your printer isn't on the same network — you can instead connect through yo
 printers through it, so no IP, access code, or Developer Mode is needed.
 
 > **Experimental, but working.** Cloud mode is opt-in. Printer status, AMS,
-> control commands (pause/resume/cancel/speed), camera, and cloud printing all
+> control commands (pause/resume/cancel/speed) and cloud printing all
 > function today, but the feature is newer and less battle-tested than LAN mode.
 > If it fails to start, the gateway falls back to LAN mode automatically and the
 > cloud endpoints return `503`.
@@ -139,6 +139,72 @@ Once signed in, the Cloud Account section shows your profile and region, and you
 cloud printers start appearing on the dashboard. The login session is saved under
 `./data/`, so you only do this once.
 
+## Browser cameras
+
+**Camera** uses a direct LAN connection even with cloud control. A1/P1
+printers keep the existing TCP-JPEG viewer. The optional P2S viewer copies
+H.264 to HLS without transcoding. It requires local camera sharing, a reachable
+private IPv4 address, an access code, and an independently verified certificate
+pin. Camera access does not switch the printer to LAN control.
+
+### Experimental P2S setup
+
+The base install and default release images omit PyAV. Build your own camera
+image and keep a single gateway process. Use a private configuration directory
+and an authenticated, same-origin ingress as described below.
+
+```sh
+docker build --build-arg WITH_RTSPS_CAMERA=1 -t bambu-gateway:camera .
+docker run --rm -p 127.0.0.1:4844:4844 -v "$PWD/data:/data" \
+  -e BAMBU_RTSPS_CAMERA_ENABLED=true bambu-gateway:camera
+```
+
+For source installs, in the project's virtual environment run
+
+```sh
+python -m pip install -r requirements.txt
+python -m pip install --only-binary=:all: -r requirements-camera.txt
+(cd web && npm install --no-audit --prefer-offline && npm run build)
+BAMBU_RTSPS_CAMERA_ENABLED=true python -m app
+```
+
+1. Check the configured printer model (P2S, Bambu Lab P2S or GM049), LAN
+   address and code. Cloud discovery may take time to supply these. For a
+   missing address, use **Settings → Printers → Edit** with a verified DHCP
+   reservation. Discovery may update the address later.
+2. Provision `camera-pins.json` beside `printers.json` before starting. Use a
+   JSON object mapping each exact serial to its camera leaf certificate's
+   SHA-256 digest (64 hex characters, no separators). Obtain the certificate
+   through an independently trusted channel. Never trust the discovered IP
+   alone. If you cannot authenticate the certificate, leave video disabled.
+   Protect this file against writes. For rotation, stop the service, replace
+   the pin and restart. Pins also reload on printer configuration sync.
+3. Open **Camera** and select the printer. The gateway checks the pin and
+   certificate dates on the actual TLS socket before RTSP Digest authentication.
+   The worker accepts only TCP port 322, path `/streaming/live/1` and
+   interleaved H.264. No redirects or cloud camera URLs. Browser playback uses
+   native HLS on Safari or bundled hls.js with Media Source Extensions.
+   Expect a six-segment startup delay and several seconds of video lag.
+4. To roll back, set `BAMBU_RTSPS_CAMERA_ENABLED=false` and restart. No
+   migration is required. See [implementation and test limits](docs/p2s-camera.md).
+
+### Camera access boundary
+
+The gateway relies on **trusted ingress**. Restrict direct access to the
+backend, require authenticated HTTPS for the entire UI and API, rate-limit
+requests, and preserve the public Host, scheme, Origin, cookies, HEAD and Range.
+Disable caching of media and deny cross-origin embeds. Use trusted forwarded
+headers only from the proxy. Verify unauthenticated requests cannot start a
+camera or fetch media. Generation IDs grant no access rights.
+
+The SPA reads `GET /api/web/printers`. For native client compatibility,
+**legacy printer list and detail responses can expose LAN access codes and
+addresses**. On a browser-only ingress block GET and HEAD for the exact
+`/api/printers` and `/api/printers/{id}` paths, including normalized trailing
+slashes. Keep nested camera routes accessible to authorized users. Settings
+still exposes printer configuration to authorized administrators. If you
+cannot restrict the legacy endpoints appropriately, keep the service private.
+
 ## Configuration
 
 ### Printer config
@@ -168,6 +234,7 @@ python -m app -c /data/printers.json
 | `LOG_LEVEL` | `INFO` | Logging level |
 | `MAX_FILE_SIZE_MB` | `200` | Maximum upload file size in MB |
 | `ORCASLICER_API_URL` | | OrcaSlicer Headless API URL (e.g. `http://localhost:8070`) — required for slicing |
+| `BAMBU_RTSPS_CAMERA_ENABLED` | `false` | Enable the optional [P2S camera](#experimental-p2s-setup) |
 | `BAMBU_CLOUD_ENABLED` | `false` | Connect through your Bambu Cloud account instead of LAN — see [Bambu Cloud mode](#bambu-cloud-mode-optional) |
 | `BAMBU_CLOUD_REGION` | `US` | Bambu account region: `US` or `CN` |
 | `APNS_KEY_PATH` | | Path to APNs Auth Key `.p8` — see [docs/APNS.md](docs/APNS.md). All four APNS_* vars must be set to enable push |
@@ -176,7 +243,7 @@ python -m app -c /data/printers.json
 | `APNS_BUNDLE_ID` | | Bundle ID of the iOS app receiving push |
 | `APNS_ENVIRONMENT` | `production` | `sandbox` for dev builds, `production` for TestFlight / App Store |
 
-Environment variables only seed the config on first run when no `printers.json`
+Printer IP, serial and access code variables only seed the config on first run when no `printers.json`
 exists.
 
 ## API
@@ -184,7 +251,8 @@ exists.
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/health` | Health check |
-| `GET` | `/api/printers` | List printers with live status |
+| `GET` | `/api/web/printers` | Browser list with playback capabilities and no camera credentials |
+| `GET` | `/api/printers` | Native list with live status and direct camera credentials |
 | `GET` | `/api/printers/{id}` | Status for a single printer |
 | `GET` | `/api/printers/{id}/print-events` | SSE stream of versioned, accumulated print snapshots for tracking clients |
 | `GET` | `/api/printers/{id}/current-job/file?job_key=…` | Return the validated active job's 3MF |
