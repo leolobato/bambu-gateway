@@ -12,7 +12,6 @@ import time
 from contextlib import suppress
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
-from pathlib import Path
 
 from app.models import CameraStatusResponse
 
@@ -22,7 +21,7 @@ MAX_WINDOW = 48 * 1024**2
 ASSET = re.compile(r"init\.mp4|(?:0|[1-9][0-9]{0,9})\.m4s")
 ERRORS = {
     2: "Camera authentication failed.",
-    3: "Camera identity verification failed.",
+    3: "Camera identity verification failed. Check Settings → Advanced.",
     4: "Unsupported camera video or timing.",
     5: "Camera worker unavailable.",
     6: "Camera storage limit reached.",
@@ -45,24 +44,11 @@ def installed() -> bool:
         return False
 
 
-def read_pins(path: Path | None) -> dict[str, str]:
-    if path is None:
-        return {}
-    try:
-        pins = json.loads(path.read_text())
-        if isinstance(pins, dict):
-            return {k: v.lower() for k, v in pins.items()
-                    if isinstance(v, str) and re.fullmatch("[0-9a-fA-F]{64}", v)}
-    except (OSError, ValueError):
-        pass
-    return {}
-
-
 @dataclass(frozen=True, repr=False)
 class Source:
     ip: str
     access_code: str
-    pin: str
+    serial: str
 
 
 class Busy(Exception):
@@ -221,8 +207,8 @@ class HlsCameraSession:
             await asyncio.shield(self.task)
 
     async def _receive(self, child, window: Window):
-        # First record confirms the pinned TLS handshake on the media socket.
-        if await asyncio.wait_for(child.stdout.readline(), 5) != b"ready\n":
+        # First record confirms both printer and camera TLS handshakes on the media socket.
+        if await asyncio.wait_for(child.stdout.readline(), 12) != b"ready\n":
             raise WorkerExit(await asyncio.wait_for(child.wait(), 1))
         started = time.monotonic()
 

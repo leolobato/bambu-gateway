@@ -5,13 +5,38 @@ See [operator setup and ingress requirements](../README.md#browser-cameras).
 Treat hardware compatibility and latency as experimental until measured on
 the target firmware and browser.
 
+## Automatic camera verification
+
+Every new P2S video connection, including reconnects, verifies the printer
+before sending any RTSP request.
+
+1. Gateway connects to the configured private IPv4 address on port 8883.
+   It verifies the TLS chain and validity against only the bundled Bambu
+   printer CAs and requires the leaf common name to equal the configured
+   printer serial exactly. It closes the connection without an MQTT login.
+2. Some camera firmware omits intermediates. On port 322, Gateway requires
+   the identical leaf certificate, checks the dates again and uses that
+   same TLS socket for RTSP. If verification fails it closes the socket.
+3. A renewed certificate passes automatically if it meets the same checks.
+
+Under **Settings → Advanced → Camera certificates**, **View certificate**
+makes a same-origin POST to `/api/printers/{id}/camera/certificate/inspect`.
+This diagnostic repeats both TLS checks without sending credentials or
+starting video. It returns the verified serial, issuer, validity dates and
+SHA-256 fingerprint. **Check again** refreshes the result.
+Restrict diagnostics to the same authenticated ingress as Settings.
+
+If verification fails, check reachability of both LAN ports, the configured
+serial, certificate validity, LAN address and system time. The address alone
+does not establish identity.
+
 ## Protocol and lifecycle
 
 The camera field in `/api/web/printers` is nullable. Its playback value is
 `mjpeg`, `hls` or null, independent of chamber-light readback. The browser-only
 GM049 mapping leaves native clients unchanged. The global `rtsps_camera`
 capability means the switch and pinned wheel are present. Per-printer playback
-also requires a supported model, LAN configuration and pin. Neither list nor
+also requires a supported model and LAN configuration. Neither list nor
 camera status starts a worker.
 
 An intentional same-origin POST to `/api/printers/{id}/camera/hls/start` joins
@@ -21,7 +46,7 @@ fetches `hls/{generation}/index.m3u8`, `init.mp4` and numbered `.m4s` objects.
 Only successful media requests extend demand. An expired object returns 410.
 A second printer or a retry during the five-second cooldown gets 503.
 
-The worker receives only the validated source on stdin. Its single pinned
+The worker receives the configured source on stdin. Its verified media
 socket consumes the RTSP Digest challenge, requests the video track, and
 reassembles single NAL, STAP-A and FU-A packets. It drops ancillary metadata,
 waits for SPS, PPS and an IDR, and probes the first access unit for a PyAV
@@ -29,8 +54,9 @@ stream template. Compressed picture payloads are muxed directly. This narrow
 profile requires 8-bit 4:2:0 AVC with monotonically advancing 90 kHz timestamps,
 no B frames and frequent IDRs (one or two seconds recommended). Discontinuities
 or parameter changes require a new generation. Unsupported streams fail closed.
-The transport has been exercised with a P2S. Other firmware revisions and
-stream configurations still need supervised verification.
+An integrated build verified a P2S certificate and played live 1920×1080
+video in Chrome. Other firmware revisions and stream configurations still
+need supervised verification.
 
 PyAV's HLS muxer uses custom memory I/O. Only closed objects cross the pipe.
 There are no temporary video paths, symlinks, persistent recordings or crash
@@ -43,15 +69,20 @@ and covers the retention interval. Configuration changes revoke access immediate
 Only one producer is admitted per process and at most 12 media sends run at
 once. Set a separate ingress request limit.
 
-The parent bounds TLS startup to five seconds, initial playlist fill to 20
-seconds after TLS, stalls to at least eight seconds and transient recovery
-to three attempts in 45 seconds. It never retries an abandoned initial warmup.
+The parent allows 12 seconds for worker startup and both TLS checks, 20
+seconds after TLS for the first playlist and at least eight seconds before
+declaring a stall. Recovery is limited to three attempts in 45 seconds.
+Gateway stops retrying when viewers abandon the initial connection.
 After a termination request the worker has two seconds to exit before a hard
 kill. Status and errors contain no connection diagnostics.
 
 ## Validation
 
-Run the base suite with `.venv/bin/pytest`. The camera wheel additionally enables
+Run the base suite with `.venv/bin/pytest`. The local TLS fixtures in
+`tests/test_camera_trust.py` cover renewal, expired and untrusted certificates,
+serial mismatches and different certificates on the two sockets.
+
+The camera wheel additionally enables
 `tests/test_rtsps_integration.py`. Run that module explicitly in a camera build
 with tests mounted read-only. It generates H.264 and a short-lived local TLS
 certificate, redirects only the synthetic address to loopback and checks the

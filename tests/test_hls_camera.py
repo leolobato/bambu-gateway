@@ -56,13 +56,11 @@ def test_manifest_atomicity_time_retention_and_budget(monkeypatch):
         window.publish("7.m4s", b"media", 10)
 
 
-@pytest.mark.parametrize("change", ["ip", "access_code", "machine_model", "trust", "removed"])
-async def test_cloud_config_rotation(tmp_path, monkeypatch, change):
+@pytest.mark.parametrize("change", ["ip", "access_code", "machine_model", "removed"])
+async def test_cloud_config_rotation(monkeypatch, change):
     monkeypatch.setattr(hls, "installed", lambda: True)
-    pins = tmp_path / "camera-pins.json"
-    pins.write_text('{"S":"' + "a"*64 + '"}')
     original = PrinterConfig("", "synthetic", "S", machine_model="GM049")
-    service = PrinterService([original], cloud_mode=True, camera_pins_path=pins)
+    service = PrinterService([original], cloud_mode=True, rtsps_camera_enabled=True)
     service.set_cloud_printers({})
     assert not service.hls_supported("S")
     config = replace(original, ip="10.0.0.2")
@@ -72,9 +70,7 @@ async def test_cloud_config_rotation(tmp_path, monkeypatch, change):
     assert session
     service.sync_printers([replace(config, name="New")])
     assert service.get_hls_session("S") is session
-    if change == "trust":
-        pins.write_text("{}")
-    elif change not in {"removed"}:
+    if change != "removed":
         config = replace(config, **{change: "10.0.0.3" if change == "ip" else "X1"})
     service.sync_printers([] if change == "removed" else [config])
     assert session.closed.is_set() and service.get_hls_session("S") is None
@@ -94,7 +90,7 @@ async def test_terminal_failure_and_cooldown(monkeypatch):
     spawn = AsyncMock(return_value=fake_child(code=3))
     monkeypatch.setattr(hls, "spawn_worker", spawn)
     semaphore = asyncio.Semaphore(1)
-    session = hls.HlsCameraSession(hls.Source("10.1.0.1", "fake", "pin"), semaphore)
+    session = hls.HlsCameraSession(hls.Source("10.1.0.1", "fake", "TEST"), semaphore)
     await session.ensure_started()
     await session.ensure_started()
     other = hls.HlsCameraSession(session.source, semaphore)
@@ -119,7 +115,7 @@ async def test_kill_unresponsive_worker():
 async def test_abandoned_start_is_reaped(monkeypatch):
     child = fake_child(b"ready\ninit.mp4 8\npartial")
     monkeypatch.setattr(hls, "spawn_worker", AsyncMock(return_value=child))
-    session = hls.HlsCameraSession(hls.Source("10.1.0.1", "fake", "pin"), asyncio.Semaphore(1))
+    session = hls.HlsCameraSession(hls.Source("10.1.0.1", "fake", "TEST"), asyncio.Semaphore(1))
     await session.ensure_started()
     await session.task
     assert session.status().state == "failed"
@@ -137,7 +133,7 @@ async def test_stop_during_spawn_never_writes_credentials(monkeypatch):
         return child
 
     monkeypatch.setattr(hls, "spawn_worker", spawn)
-    session = hls.HlsCameraSession(hls.Source("10.0.0.1", "fake", "pin"), asyncio.Semaphore(1))
+    session = hls.HlsCameraSession(hls.Source("10.0.0.1", "fake", "TEST"), asyncio.Semaphore(1))
     await session.ensure_started()
     await started.wait()
     session.revoke()
@@ -153,7 +149,7 @@ async def test_only_media_demand_extends_idle_deadline(monkeypatch):
 
     clock = [100.0]
     monkeypatch.setattr(hls, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    session = hls.HlsCameraSession(hls.Source("10.0.0.1", "fake", "pin"), asyncio.Semaphore(1))
+    session = hls.HlsCameraSession(hls.Source("10.0.0.1", "fake", "TEST"), asyncio.Semaphore(1))
     child = fake_child()
     monkeypatch.setattr(hls, "spawn_worker", AsyncMock(return_value=child))
 
@@ -178,7 +174,7 @@ async def test_only_media_demand_extends_idle_deadline(monkeypatch):
 
 
 async def test_transient_loss_changes_generation_and_limits_restarts(monkeypatch):
-    session = hls.HlsCameraSession(hls.Source("10.0.0.1", "fake", "pin"), asyncio.Semaphore(1))
+    session = hls.HlsCameraSession(hls.Source("10.0.0.1", "fake", "TEST"), asyncio.Semaphore(1))
     generations = []
 
     async def loss(window, deadline):

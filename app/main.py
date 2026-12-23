@@ -21,7 +21,7 @@ from fastapi import Body, FastAPI, Form, HTTPException, Query, Request, UploadFi
 from pydantic import BaseModel
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
-from app import hls_camera
+from app import camera_trust, hls_camera
 from fastapi.staticfiles import StaticFiles
 
 from app.apns_client import ApnsClient
@@ -635,8 +635,7 @@ async def lifespan(app: FastAPI):
             configs,
             status_change_callback=status_change_callback,
             cloud_mode=cloud_active,
-            camera_pins_path=(config_store._config_path.with_name("camera-pins.json")
-                              if settings.bambu_rtsps_camera_enabled else None),
+            rtsps_camera_enabled=settings.bambu_rtsps_camera_enabled,
         )
         printer_service.start()
         # Create the slicer client up front: cloud discovery (below) uses it to
@@ -1284,6 +1283,17 @@ def _same_origin(request: Request) -> bool:
         return False
     referer = request.headers.get("referer")
     return not referer or referer.startswith(expected + "/")
+
+
+@app.post("/api/printers/{printer_id}/camera/certificate/inspect", response_model=camera_trust.Certificate)
+async def inspect_camera_certificate(printer_id: str, request: Request):
+    if not _same_origin(request):
+        return _media_error(403, "Same origin required")
+    try:
+        result = await printer_service.inspect_camera(printer_id)
+    except camera_trust.TrustError as exc:
+        return _media_error(exc.status, str(exc))
+    return JSONResponse(result.model_dump(mode="json"), headers=_MEDIA_HEADERS)
 
 
 @app.post("/api/printers/{printer_id}/camera/hls/start")

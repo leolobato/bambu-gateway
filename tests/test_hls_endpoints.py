@@ -17,11 +17,9 @@ ORIGIN = "http://test"
 
 
 @pytest.fixture
-async def web(tmp_path, monkeypatch):
+async def web(monkeypatch):
     monkeypatch.setattr(hls, "installed", lambda: True)
-    pins = tmp_path / "camera-pins.json"
-    pins.write_text('{"P":"' + "b"*64 + '"}')
-    svc = PrinterService([CONFIG], camera_pins_path=pins)
+    svc = PrinterService([CONFIG], rtsps_camera_enabled=True)
     monkeypatch.setattr(main, "printer_service", svc)
     snapshot = PrinterStatus(id="P", name="Printer", online=True)
     monkeypatch.setattr(svc.get_client("P"), "get_status", snapshot.model_copy)
@@ -74,7 +72,7 @@ async def test_disabled_and_offline(web):
     snapshot.online = False
     params = {"headers": {"Origin": ORIGIN}}
     assert (await client.post(BASE+"/hls/start", **params)).status_code == 409
-    svc._pins_path = None
+    svc._rtsps_enabled = False
     assert (await client.post(BASE+"/hls/start", **params)).status_code == 404
     assert (await client.get(BASE+"/status")).json()["state"] == "unsupported"
     assert not svc._hls

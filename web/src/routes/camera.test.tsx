@@ -6,6 +6,10 @@ import { PrinterProvider } from '@/lib/printer-context';
 import { listPrinters } from '@/lib/api/printers';
 import CameraRoute from './camera';
 
+vi.mock('@/components/camera/hls-feed', () => ({
+  HlsFeed: ({ printerId }: { printerId: string }) => <div>Playing {printerId}</div>,
+}));
+
 afterEach(() => {
   vi.unstubAllGlobals();
   localStorage.clear();
@@ -22,7 +26,7 @@ test('the shared browser list never falls back to native printer credentials', a
 test('picker switches the feed while light support remains independent', async () => {
   const printers = [
     { id: 'P', name: 'P2S', online: true, camera: {
-      transport: 'rtsps', playback: null, unavailable: 'trust',
+      transport: 'rtsps', playback: 'hls', unavailable: null,
       chamber_light: { supported: true, on: false },
     } },
     { id: 'A', name: 'A1', online: true, camera: {
@@ -34,9 +38,10 @@ test('picker switches the feed while light support remains independent', async (
   render(<MemoryRouter><QueryClientProvider client={new QueryClient()}>
     <PrinterProvider><CameraRoute /></PrinterProvider>
   </QueryClientProvider></MemoryRouter>);
-  expect(await screen.findByText(/certificate pin/)).toBeVisible();
+  expect(await screen.findByText('Playing P')).toBeVisible();
   expect(screen.getByRole('button', { name: 'Chamber light' })).toBeEnabled();
   fireEvent.click(screen.getByRole('tab', { name: 'A1' }));
+  expect(screen.queryByText('Playing P')).toBeNull();
   expect(screen.getByRole('img')).toHaveAttribute('src', expect.stringContaining('/A/camera/stream.mjpg'));
   expect(screen.queryByRole('button', { name: 'Chamber light' })).toBeNull();
 });

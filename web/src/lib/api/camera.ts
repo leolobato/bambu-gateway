@@ -32,3 +32,18 @@ export function startHls(printerId: string, signal: AbortSignal) {
 export function playlistUrl(printerId: string, generation: string) {
   return `/api/printers/${encodeURIComponent(printerId)}/camera/hls/${encodeURIComponent(generation)}/index.m3u8`;
 }
+
+export interface CameraCertificate {
+  serial: string;
+  issuer: string;
+  fingerprint: string;
+  valid_from: string;
+  expires_at: string;
+}
+
+export function inspectCameraCertificate(printerId: string) {
+  return fetchJson<CameraCertificate>(
+    `/api/printers/${encodeURIComponent(printerId)}/camera/certificate/inspect`,
+    { method: 'POST', cache: 'no-store' },
+  );
+}

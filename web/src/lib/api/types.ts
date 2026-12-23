@@ -45,7 +45,7 @@ export interface ChamberLightInfo {
 export interface CameraInfo {
   transport: 'tcp_jpeg' | 'rtsps';
   playback: 'mjpeg' | 'hls' | null;
-  unavailable?: 'disabled' | 'dependency' | 'address' | 'trust' | 'model' | null;
+  unavailable?: 'disabled' | 'dependency' | 'address' | 'model' | null;
   chamber_light: ChamberLightInfo | null;
 }
 

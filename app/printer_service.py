@@ -7,11 +7,10 @@ import json
 import logging
 import time
 from collections.abc import Callable
-from pathlib import Path
 
 from app.camera_proxy import CameraProxy
 from app.config import PrinterConfig
-from app import hls_camera
+from app import camera_trust, hls_camera
 from app.models import (
     CameraInfo, ChamberLightInfo, PrinterStatus, WebCameraInfo, WebPrinterStatus,
 )
@@ -78,14 +77,14 @@ class PrinterService:
         printer_configs: list[PrinterConfig],
         status_change_callback=None,
         cloud_mode: bool = False,
-        camera_pins_path: Path | None = None,
+        rtsps_camera_enabled: bool = False,
     ) -> None:
         self._configs: dict[str, PrinterConfig] = {}
         self._clients: dict[str, BambuMQTTClient] = {}
         self._proxies: dict[str, CameraProxy] = {}
-        self._pins_path = camera_pins_path
-        self._pins = hls_camera.read_pins(camera_pins_path)
-        self.hls_enabled = camera_pins_path is not None and hls_camera.installed()
+        self._review_lock = asyncio.Lock()
+        self._rtsps_enabled = rtsps_camera_enabled
+        self.hls_enabled = rtsps_camera_enabled and hls_camera.installed()
         self._hls: dict[str, hls_camera.HlsCameraSession] = {}
         self._capacity = asyncio.Semaphore(1)
         self._stopping: set[asyncio.Task] = set()
@@ -574,14 +573,12 @@ class PrinterService:
         else:
             if not p2s:
                 reason = "model"
-            elif self._pins_path is None:
+            elif not self._rtsps_enabled:
                 reason = "disabled"
             elif not self.hls_enabled:
                 reason = "dependency"
             elif not hls_camera.private_address(config.ip):
                 reason = "address"
-            elif config.serial not in self._pins:
-                reason = "trust"
             playback = None if reason else "hls"
         return WebCameraInfo(transport=transport, playback=playback,
                              chamber_light=light, unavailable=reason)
@@ -593,10 +590,22 @@ class PrinterService:
             for status in self.get_all_statuses()
         ]
 
+    async def inspect_camera(self, serial: str) -> camera_trust.Certificate:
+        if self._review_lock.locked():
+            raise camera_trust.TrustError(409, "Another certificate check is in progress.")
+        async with self._review_lock:
+            source = self._hls_source(self._configs.get(serial))
+            if not source:
+                raise camera_trust.TrustError(404, "Camera unavailable.")
+            details = await camera_trust.inspect(source.ip, source.serial)
+            if source != self._hls_source(self._configs.get(serial)):
+                raise camera_trust.TrustError(409, "Printer configuration changed. Check again.")
+            return details
+
     def _hls_source(self, config: PrinterConfig | None) -> hls_camera.Source | None:
         camera = self._web_camera(config)
         if config and camera and camera.playback == "hls":
-            return hls_camera.Source(config.ip, config.access_code, self._pins[config.serial])
+            return hls_camera.Source(config.ip, config.access_code, config.serial)
         return None
 
     def get_hls_session(self, serial: str, *, create: bool = False):
@@ -611,7 +620,6 @@ class PrinterService:
         return self._hls_source(self._configs.get(serial)) is not None
 
     def _sync_cameras(self, configs: list[PrinterConfig]):
-        self._pins = hls_camera.read_pins(self._pins_path)
         by_serial = {c.serial: c for c in configs}
         for serial, session in list(self._hls.items()):
             if session.source != self._hls_source(by_serial.get(serial)):

@@ -1,6 +1,6 @@
-"""One pinned P2S connection, video only. No URLs or credentials in libav.
+"""One authenticated P2S media connection, video only. No URLs or credentials in libav.
 
-The only outbound socket is owned by this module. Handle the narrow interleaved
+Use the verified camera socket directly. Handle the narrow interleaved
 RTP subset here because libav's RTSP client can follow redirects and its TLS
 verification options depend on the build. Reject other transports and codecs.
 """
@@ -8,25 +8,20 @@ verification options depend on the build. Reject other transports and codecs.
 from __future__ import annotations
 
 import base64
-import hashlib
-import hmac
 import io
 import json
 import re
-import socket
 import ssl
 import struct
 import sys
-from datetime import datetime, timezone
 from fractions import Fraction
 from itertools import chain
 from urllib.request import (
     HTTPDigestAuthHandler, Request, parse_http_list, parse_keqv_list,
 )
 
-from cryptography import x509
-
-from app.hls_camera import MAX_ASSET, Source, private_address
+from app.camera_trust import TrustError, verified_socket
+from app.hls_camera import MAX_ASSET, Source
 
 PATH = "/streaming/live/1"
 START = b"\x00\x00\x00\x01"
@@ -43,29 +38,6 @@ class VerificationError(Exception):
 
 class Discontinuity(Exception):
     pass
-
-
-def pinned_socket(source: Source):
-    if not private_address(source.ip):
-        raise VerificationError
-    # Per-serial leaf pin replaces public PKI on this socket only. Do not send
-    # even an RTSP request until identity and validity have both been checked.
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.check_hostname = False
-    context.verify_mode = ssl.CERT_NONE
-    with socket.create_connection((source.ip, 322), timeout=5) as raw:
-        sock = context.wrap_socket(raw, server_hostname=source.ip)
-    try:
-        der = sock.getpeercert(binary_form=True)
-        if not hmac.compare_digest(hashlib.sha256(der).hexdigest(), source.pin):
-            raise VerificationError
-        cert = x509.load_der_x509_certificate(der)
-        if not cert.not_valid_before_utc <= datetime.now(timezone.utc) <= cert.not_valid_after_utc:
-            raise VerificationError
-        return sock
-    except BaseException:
-        sock.close()
-        raise
 
 
 def read_exact(stream, length):
@@ -343,13 +315,15 @@ def main():
         return 5
     try:
         source = Source(**json.load(sys.stdin))
-        with pinned_socket(source) as sock, sock.makefile("rb") as stream:
+        with verified_socket(source.ip, source.serial) as sock, sock.makefile("rb") as stream:
             print("ready", flush=True)
             remux(av, Camera(source, sock, stream).play())
     except PermissionError:
         return 2
     except (VerificationError, ssl.SSLError):
         return 3
+    except TrustError as exc:
+        return 1 if exc.status == 503 else 3
     except (InvalidVideo, KeyError, IndexError, ValueError, struct.error):
         return 4
     except MemoryError:

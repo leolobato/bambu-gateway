@@ -162,7 +162,7 @@ class WebCameraInfo(BaseModel):
     transport: Literal["tcp_jpeg", "rtsps"]
     playback: Literal["mjpeg", "hls"] | None
     chamber_light: ChamberLightInfo
-    unavailable: Literal["disabled", "dependency", "address", "trust", "model"] | None = None
+    unavailable: Literal["disabled", "dependency", "address", "model"] | None = None
 
 
 class WebPrinterStatus(PrinterSnapshot):

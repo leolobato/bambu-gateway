@@ -1,7 +1,6 @@
 """Only the optional wheel is needed. All TLS, credentials and pictures are synthetic."""
 
 import asyncio
-import datetime as dt
 import hashlib
 import io
 import json
@@ -13,12 +12,11 @@ from contextlib import asynccontextmanager
 from fractions import Fraction
 
 import pytest
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives import serialization
 from PIL import Image, ImageDraw
 
-from app import hls_camera as camera
+from tests.camera_tls import issue, load_leaf
+from app import camera_trust, hls_camera as camera
 from app.rtsps_worker import Discontinuity, InvalidVideo, response, units
 
 av = pytest.importorskip("av")
@@ -69,29 +67,18 @@ def interleaved(frames, *, step=9000):
         yield bytes(data)
 
 
-def tls(tmp_path):
-    key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "synthetic")])
-    now = dt.datetime.now(dt.timezone.utc)
-    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
-            .public_key(key.public_key()).serial_number(1)
-            .not_valid_before(now - dt.timedelta(hours=1))
-            .not_valid_after(now + dt.timedelta(hours=1))
-            .sign(key, hashes.SHA256()))
-    pem = tmp_path / "fixture.pem"
-    pem.write_bytes(key.private_bytes(serialization.Encoding.PEM,
-                                      serialization.PrivateFormat.PKCS8,
-                                      serialization.NoEncryption())
-                    + cert.public_bytes(serialization.Encoding.PEM))
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(pem)
-    return context, cert.fingerprint(hashes.SHA256()).hex()
-
-
 @asynccontextmanager
 async def fixture(tmp_path, monkeypatch, *, mode="ok", interval=1, realtime=False, bframes=0):
-    context, pin = tls(tmp_path)
-    source = camera.Source("192.168.1.7", PASSWORD, "0"*64 if mode == "identity" else pin)
+    root = issue("Test root")
+    ca = tmp_path / "ca.pem"
+    ca.write_bytes(root[0].public_bytes(serialization.Encoding.PEM))
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    load_leaf(context, tmp_path / "fixture.pem", issue("P", root))
+    printer = context
+    if mode == "mismatch":
+        printer = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        load_leaf(printer, tmp_path / "other.pem", issue("P", root))
+    source = camera.Source("192.168.1.7", PASSWORD, "OTHER" if mode == "identity" else "P")
     frames = footage(interval, bframes)
     requests = []
     processes = []
@@ -135,6 +122,8 @@ async def fixture(tmp_path, monkeypatch, *, mode="ok", interval=1, realtime=Fals
                 if method == "PLAY":
                     break
             for data in packets:
+                if writer.is_closing():
+                    return
                 writer.write(data)
                 await writer.drain()
                 await asyncio.sleep(0.1 if realtime else 0)
@@ -145,19 +134,31 @@ async def fixture(tmp_path, monkeypatch, *, mode="ok", interval=1, realtime=Fals
             writer.close()
             active.discard(writer)
 
-    # The worker's only network call is redirected to our loopback TLS server.
-    # A second destination (including a redirect) is a test failure.
-    async with await asyncio.start_server(accept, "127.0.0.1", 0, ssl=context) as server:
-        port = server.sockets[0].getsockname()[1]
+    # Redirect both fixed destinations to loopback for diagnostics and playback.
+    async with (await asyncio.start_server(accept, "127.0.0.1", 0, ssl=context) as server,
+                await asyncio.start_server(accept, "127.0.0.1", 0, ssl=printer) as identity):
+        ports = {322: server.sockets[0].getsockname()[1],
+                 8883: identity.sockets[0].getsockname()[1]}
+        connect_tls = camera_trust._connect
+
+        def local(ip, port, ctx):
+            assert ip == source.ip
+            return connect_tls("127.0.0.1", ports[port], ctx)
+
+        monkeypatch.setattr(camera_trust, "_CA", ca)
+        monkeypatch.setattr(camera_trust, "_connect", local)
+
         async def spawn():
             script = f"""
 import socket
+from app import camera_trust
 from app.rtsps_worker import main
+camera_trust._CA = {str(ca)!r}
 connect = socket.create_connection
 def loopback(address, timeout):
-    if address != ('192.168.1.7', 322):
+    if address not in [('192.168.1.7', 8883), ('192.168.1.7', 322)]:
         raise SystemExit(99)
-    return connect(('127.0.0.1', {port}), timeout)
+    return connect(('127.0.0.1', {ports}[address[1]]), timeout)
 socket.create_connection = loopback
 raise SystemExit(main())
 """
@@ -233,7 +234,7 @@ async def test_tls_digest_copy_and_decode(tmp_path, monkeypatch, interval, mode)
 
 
 @pytest.mark.parametrize("mode,code", [
-    ("identity", 3), ("redirect", 3), ("password", 2), ("codec", 4), ("long", 4),
+    ("identity", 3), ("mismatch", 3), ("redirect", 3), ("password", 2), ("codec", 4), ("long", 4),
     ("bframes", 4),
 ])
 async def test_rejected_stream(tmp_path, monkeypatch, mode, code):
@@ -243,7 +244,7 @@ async def test_rejected_stream(tmp_path, monkeypatch, mode, code):
         out, _ = await asyncio.wait_for(proc.communicate(json.dumps(vars(src)).encode()), 10)
         assert proc.returncode == code
         assert PASSWORD.encode() not in out
-        if mode == "identity":
+        if mode in ("identity", "mismatch"):
             assert not requests
         if mode == "redirect":
             assert len(requests) == 1 and "Authorization:" not in requests[0]
@@ -270,10 +271,8 @@ async def test_shared_media_over_loopback_http(tmp_path, monkeypatch):
     from app.printer_service import PrinterService
 
     async with fixture(tmp_path, monkeypatch) as (source, _, _, workers):
-        pins = tmp_path / "pins.json"
-        pins.write_text(json.dumps({"P": source.pin}))
         config = PrinterConfig(source.ip, PASSWORD, "P", machine_model="GM049")
-        service = PrinterService([config], camera_pins_path=pins)
+        service = PrinterService([config], rtsps_camera_enabled=True)
         monkeypatch.setattr(main, "printer_service", service)
         status = PrinterStatus(id="P", name="Synthetic", online=True)
         monkeypatch.setattr(service.get_client("P"), "get_status", status.model_copy)
@@ -290,6 +289,9 @@ async def test_shared_media_over_loopback_http(tmp_path, monkeypatch):
             base = origin + "/api/printers/P/camera"
             async with httpx.AsyncClient(base_url=base, headers={"Origin": origin}) as first, \
                     httpx.AsyncClient(base_url=base, headers={"Origin": origin}) as second:
+                details = await first.post("certificate/inspect")
+                assert details.status_code == 200 and details.json()["serial"] == "P"
+                assert not workers and PASSWORD not in details.text
                 joins = await asyncio.gather(first.post("hls/start"), second.post("hls/start"))
                 assert all(join.status_code == 202 for join in joins)
                 generation = joins[0].json()["generation"]

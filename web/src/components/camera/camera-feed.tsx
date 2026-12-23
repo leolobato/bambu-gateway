@@ -1,11 +1,11 @@
 import { Link } from 'react-router-dom';
-import { HlsFeed } from './hls-feed';
 import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, Loader2, Maximize2 } from 'lucide-react';
 import type { PrinterStatus } from '@/lib/api/types';
 import { cameraStreamUrl, getCameraStatus } from '@/lib/api/camera';
 import { cn } from '@/lib/utils';
+import { HlsFeed } from './hls-feed';
 
 export function CameraFeed({ printer }: { printer: PrinterStatus }) {
   const camera = printer.camera;
@@ -19,7 +19,6 @@ export function CameraFeed({ printer }: { printer: PrinterStatus }) {
     disabled: 'P2S video is disabled on this gateway.',
     dependency: 'This gateway needs the optional P2S camera package.',
     address: 'Configure a private LAN address for the camera.',
-    trust: 'The gateway needs a verified camera certificate pin.',
     model: 'This camera model is not supported in the browser.',
   };
   const text = camera ? reasons[camera.unavailable ?? 'model']
