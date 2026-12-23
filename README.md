@@ -17,6 +17,7 @@ An iOS client is also available: **[BambuGateway iOS](https://github.com/leoloba
 - Upload, slice and print 3MF files from the browser, including custom filament profiles through [orcaslicer-headless](https://github.com/leolobato/orcaslicer-headless)
 - Automatic AMS tray matching for project filaments
 - Multi-printer support
+- [Browser cameras](#browser-cameras) for A1/P1 printers and optional P2S live video over the LAN
 - Optional iOS Live Activities and push notifications via APNs
 - REST API for automation and integration
 - Runs entirely on your local network
@@ -92,7 +93,7 @@ or your printer isn't on the same network — you can instead connect through yo
 printers through it, so no IP, access code, or Developer Mode is needed.
 
 > **Experimental, but working.** Cloud mode is opt-in. Printer status, AMS,
-> control commands (pause/resume/cancel/speed), camera, and cloud printing all
+> control commands (pause/resume/cancel/speed) and cloud printing all
 > function today, but the feature is newer and less battle-tested than LAN mode.
 > If it fails to start, the gateway falls back to LAN mode automatically and the
 > cloud endpoints return `503`.
@@ -139,6 +140,78 @@ Once signed in, the Cloud Account section shows your profile and region, and you
 cloud printers start appearing on the dashboard. The login session is saved under
 `./data/`, so you only do this once.
 
+## Browser cameras
+
+Open **Camera** and select a printer to watch its live feed. Gateway connects
+to the printer over the LAN, even when you use Bambu Cloud for printer control.
+A1 and P1 printers use TCP-JPEG. The optional P2S viewer streams H.264 over HLS
+without transcoding.
+
+### Experimental P2S setup
+
+Enable local camera sharing on the printer. Gateway needs the printer’s
+private IPv4 address, serial number and access code. Allow Gateway to reach
+TCP ports **8883** and **322** on the printer. If discovery leaves the address
+blank, set it in **Settings → Printers → Edit**.
+
+P2S playback is off by default. Use one Gateway process, a private configuration
+directory and [authenticated access](#camera-access-boundary). For Docker,
+build with PyAV and enable the feature at runtime.
+
+```sh
+docker build --build-arg WITH_RTSPS_CAMERA=1 -t bambu-gateway:camera .
+docker run --rm -p 127.0.0.1:4844:4844 -v "$PWD/data:/data" \
+  -e BAMBU_RTSPS_CAMERA_ENABLED=true bambu-gateway:camera
+```
+
+For source installs, in the project's virtual environment run
+
+```sh
+python -m pip install -r requirements.txt
+python -m pip install --only-binary=:all: -r requirements-camera.txt
+(cd web && npm ci --no-audit && npm run build)
+BAMBU_RTSPS_CAMERA_ENABLED=true python -m app
+```
+
+Select the P2S in **Camera**. Gateway automatically verifies the Bambu
+certificate chain and checks the printer serial on port 8883. The camera on
+port 322 must present the same certificate before Gateway sends its first
+RTSP request. Gateway repeats these checks on every connection, including
+after certificate renewal.
+
+Safari uses native HLS. Other supported browsers use hls.js with Media Source
+Extensions. Allow several seconds for the first six segments to buffer.
+To disable P2S playback, set `BAMBU_RTSPS_CAMERA_ENABLED=false` and restart
+Gateway.
+
+### Check a P2S camera certificate
+
+In **Settings → Advanced → Camera certificates**, choose **View certificate**
+next to the printer. This checks the connection and shows the verified printer
+serial, issuer, validity dates and SHA-256 fingerprint without starting video.
+
+If verification fails, Gateway blocks playback. Check the printer address
+and serial, both LAN ports and the Gateway clock, then select **Check again**.
+See [P2S playback and verification](docs/p2s-camera.md) for protocol details
+and test coverage.
+
+### Camera access boundary
+
+The gateway relies on **trusted ingress**. Restrict direct access to the
+backend, require authenticated HTTPS for the entire UI and API, rate-limit
+requests, and preserve the public Host, scheme, Origin, cookies, HEAD and Range.
+Disable caching of media and deny cross-origin embeds. Use trusted forwarded
+headers only from the proxy. Verify unauthenticated requests cannot start a
+camera, inspect a certificate or fetch media. Generation IDs grant no access rights.
+
+The SPA reads `GET /api/web/printers`. For native client compatibility,
+**legacy printer list and detail responses can expose LAN access codes and
+addresses**. On a browser-only ingress block GET and HEAD for the exact
+`/api/printers` and `/api/printers/{id}` paths, including normalized trailing
+slashes. Keep nested camera routes accessible to authorized users. Settings
+still exposes printer configuration to authorized administrators. If you
+cannot restrict the legacy endpoints appropriately, keep the service private.
+
 ## Configuration
 
 ### Printer config
@@ -168,6 +241,7 @@ python -m app -c /data/printers.json
 | `LOG_LEVEL` | `INFO` | Logging level |
 | `MAX_FILE_SIZE_MB` | `200` | Maximum upload file size in MB |
 | `ORCASLICER_API_URL` | | OrcaSlicer Headless API URL (e.g. `http://localhost:8070`) — required for slicing |
+| `BAMBU_RTSPS_CAMERA_ENABLED` | `false` | Enable the optional [P2S camera](#experimental-p2s-setup) |
 | `BAMBU_CLOUD_ENABLED` | `false` | Connect through your Bambu Cloud account instead of LAN — see [Bambu Cloud mode](#bambu-cloud-mode-optional) |
 | `BAMBU_CLOUD_REGION` | `US` | Bambu account region: `US` or `CN` |
 | `APNS_KEY_PATH` | | Path to APNs Auth Key `.p8` — see [docs/APNS.md](docs/APNS.md). All four APNS_* vars must be set to enable push |
@@ -176,7 +250,7 @@ python -m app -c /data/printers.json
 | `APNS_BUNDLE_ID` | | Bundle ID of the iOS app receiving push |
 | `APNS_ENVIRONMENT` | `production` | `sandbox` for dev builds, `production` for TestFlight / App Store |
 
-Environment variables only seed the config on first run when no `printers.json`
+Printer IP, serial and access code variables only seed the config on first run when no `printers.json`
 exists.
 
 ## API
@@ -184,8 +258,12 @@ exists.
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/health` | Health check |
-| `GET` | `/api/printers` | List printers with live status |
+| `GET` | `/api/web/printers` | Browser list with playback capabilities and no camera credentials |
+| `GET` | `/api/printers` | Native list with live status and direct camera credentials |
 | `GET` | `/api/printers/{id}` | Status for a single printer |
+| `POST` | `/api/printers/{id}/camera/certificate/inspect` | Verify the P2S camera and return certificate details |
+| `POST` | `/api/printers/{id}/camera/hls/start` | Start or join a shared P2S video stream |
+| `GET` | `/api/printers/{id}/camera/status` | Read camera status without starting video |
 | `GET` | `/api/printers/{id}/print-events` | SSE stream of versioned, accumulated print snapshots for tracking clients |
 | `GET` | `/api/printers/{id}/current-job/file?job_key=…` | Return the validated active job's 3MF |
 | `POST` | `/api/printers/{id}/pause` | Pause current print |
