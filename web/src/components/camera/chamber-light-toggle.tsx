@@ -1,47 +1,108 @@
-import { useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Lightbulb } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { Lightbulb, Loader2 } from 'lucide-react';
 import type { PrinterStatus } from '@/lib/api/types';
 import { setChamberLight } from '@/lib/api/printer-commands';
 import { cn } from '@/lib/utils';
 
+type Action = {
+  target: boolean;
+  phase: 'sending' | 'waiting' | 'unconfirmed' | 'failed' | 'timeout';
+};
+
+function describe(action: Action | null, reported: boolean | null) {
+  if (!action) return reported === null ? 'State unknown' : reported ? 'On' : 'Off';
+  const target = action.target ? 'on' : 'off';
+  switch (action.phase) {
+    case 'sending': return `Sending ${target}…`;
+    case 'waiting': return `Sent ${target}. Waiting for printer…`;
+    case 'unconfirmed': return `Sent ${target}. No confirmation. Check the light.`;
+    case 'timeout': return 'Request timed out. Check the light before retrying.';
+    case 'failed': return 'Request failed. Check the light before retrying.';
+  }
+}
+
 export function ChamberLightToggle({ printer }: { printer: PrinterStatus }) {
-  const supported = printer.camera?.chamber_light?.supported ?? false;
-  const reportedOn = printer.camera?.chamber_light?.on ?? null;
-  const [optimisticOn, setOptimisticOn] = useState<boolean | null>(null);
+  const light = printer.camera?.chamber_light;
+  const reported = printer.online ? light?.on ?? null : null;
+  const [action, setAction] = useState<Action | null>(null);
+  const request = useRef<AbortController | null>(null);
   const qc = useQueryClient();
+  const matchesReport = action?.target === reported;
+  const pending = action?.phase === 'sending' || action?.phase === 'waiting';
 
-  const mutation = useMutation({
-    mutationFn: (next: boolean) => setChamberLight(printer.id, next),
-    onMutate: (next) => setOptimisticOn(next),
-    onSettled: () => {
-      setOptimisticOn(null);
-      qc.invalidateQueries({ queryKey: ['printers'] });
-    },
-  });
+  useEffect(() => () => request.current?.abort(), []);
 
-  if (!supported || reportedOn === null) return null;
+  // A successful POST only means the command was sent. Keep polling at the
+  // camera page's normal cadence and accept late light reports after timeout.
+  useEffect(() => {
+    if (!action || action.phase === 'sending') return;
+    if (matchesReport) {
+      setAction(null);
+    } else if (action.phase === 'waiting') {
+      const timer = window.setTimeout(() => {
+        setAction({ ...action, phase: 'unconfirmed' });
+      }, 10_000);
+      return () => window.clearTimeout(timer);
+    }
+  }, [action, matchesReport]);
 
-  const isOn = optimisticOn ?? reportedOn;
-  const disabled = mutation.isPending || !printer.online;
+  async function send(target: boolean) {
+    if (request.current || pending || !printer.online || reported === target) return;
+    const controller = new AbortController();
+    request.current = controller;
+    const timer = window.setTimeout(() => controller.abort(), 10_000);
+    setAction({ target, phase: 'sending' });
+    try {
+      await setChamberLight(printer.id, target, controller.signal);
+      setAction({ target, phase: 'waiting' });
+    } catch {
+      setAction({ target, phase: controller.signal.aborted ? 'timeout' : 'failed' });
+    } finally {
+      window.clearTimeout(timer);
+      request.current = null;
+      void qc.invalidateQueries({ queryKey: ['printers'] });
+    }
+  }
+
+  if (!light?.supported) return null;
+
+  const busyTarget = printer.online && pending ? action.target : null;
+  const announceOnly = printer.online && (pending || (!action && reported !== null));
 
   return (
-    <button
-      type="button"
-      onClick={() => mutation.mutate(!isOn)}
-      disabled={disabled}
-      aria-label="Chamber light"
-      aria-pressed={isOn}
-      className={cn(
-        'flex items-center justify-center gap-3 w-full h-14 rounded-xl border text-sm font-semibold transition-colors duration-fast',
-        isOn
-          ? 'bg-accent-strong border-accent-strong text-white'
-          : 'bg-surface-1 border-border text-text-0 hover:text-white',
-        disabled && 'opacity-60 cursor-not-allowed',
-      )}
-    >
-      <Lightbulb className={cn('w-5 h-5', isOn ? 'fill-current' : '')} aria-hidden />
-      {isOn ? 'Chamber light on' : 'Chamber light off'}
-    </button>
+    <div role="group" aria-label="Chamber light"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-1 p-3">
+      <div className="flex items-center gap-2 text-sm font-semibold">
+        <Lightbulb className={cn('h-5 w-5', reported && 'fill-current text-accent')} aria-hidden />
+        Chamber light
+      </div>
+      <div className="flex gap-2">
+        {[true, false].map((target) => (
+          <button
+            key={String(target)}
+            type="button"
+            aria-label={`Turn chamber light ${target ? 'on' : 'off'}`}
+            aria-pressed={reported === null ? undefined : reported === target}
+            aria-busy={busyTarget === target}
+            disabled={!printer.online || pending || reported === target}
+            onClick={() => void send(target)}
+            className={cn(
+              'inline-flex h-11 min-w-14 items-center justify-center rounded-lg border text-sm font-semibold disabled:cursor-not-allowed',
+              reported === target
+                ? 'border-accent bg-accent/10 text-accent'
+                : 'border-border text-text-0 hover:text-white disabled:opacity-60',
+            )}
+          >
+            {busyTarget === target
+              ? <Loader2 className="h-4 w-4 motion-safe:animate-spin text-accent" aria-hidden />
+              : target ? 'On' : 'Off'}
+          </button>
+        ))}
+      </div>
+      <p role="status" className={announceOnly ? 'sr-only' : 'w-full text-sm text-text-1'}>
+        {printer.online ? describe(action, reported) : 'Printer offline'}
+      </p>
+    </div>
   );
 }

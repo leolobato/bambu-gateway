@@ -287,3 +287,62 @@ async def test_syncPrinters_ipChange_recreatesProxy():
         assert new is not old
     finally:
         await svc.stop_async()
+
+
+async def test_cloud_light_uses_only_matching_reports():
+    from app.cloud.cloud_printer import CloudPrinterClient
+
+    client = CloudPrinterClient(dev_id="fixture")
+    service = PrinterService([PrinterConfig(
+        serial="fixture", machine_model="P2S", ip="192.0.2.1", access_code="fixture",
+    )], cloud_mode=True)
+    service.set_cloud_printers({"fixture": client})
+
+    async def report(mode, serial="fixture", node="chamber_light"):
+        await client.handle_event({
+            "kind": "OnMessage", "dev_id": serial,
+            "payload": {"print": {"lights_report": [{"node": node, "mode": mode}]}},
+        })
+
+    def assert_state(expected):
+        assert service.get_status("fixture").camera.chamber_light.on is expected
+
+    assert_state(None)
+    await report("on", serial="other")
+    await report("on", node="work_light")
+    await report("unknown")
+    assert_state(None)
+    await report("ON")
+    assert_state(True)
+    await client.handle_event({
+        "kind": "OnMessage", "dev_id": "fixture",
+        "payload": {"print": {"command": "push_status", "nozzle_temper": 25}},
+    })
+    assert_state(True)
+    await report("off")
+    assert_state(False)
+
+
+def test_light_expires_independently_of_other_telemetry(monkeypatch):
+    from types import SimpleNamespace
+    from app import chamber_light
+
+    now = 1.0
+    monkeypatch.setattr(chamber_light, "time", SimpleNamespace(monotonic=lambda: now))
+    client = _make_client()
+    client._update_status({"lights_report": [{"node": "chamber_light", "mode": "on"}]})
+    now += chamber_light.ChamberLightState.MAX_AGE_SECONDS + 1
+    client._update_status({"nozzle_temper": 25, "lights_report": [
+        {"node": "work_light", "mode": "on"}, {"node": "chamber_light", "mode": ""},
+    ]})
+    assert client.chamber_light_on is None
+
+
+def test_light_keeps_report_arriving_during_dispatch():
+    import time
+
+    client = _make_client()
+    started = time.monotonic()
+    client._update_status({"lights_report": [{"node": "chamber_light", "mode": "off"}]})
+    client.chamber_light.discard_before(started)
+    assert client.chamber_light_on is False

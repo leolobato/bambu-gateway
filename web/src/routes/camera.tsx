@@ -41,7 +41,7 @@ export default function CameraRoute() {
 
       <PrinterPicker printers={printers} activeId={active.id} onChange={setActivePrinterId} />
 
-      <ChamberLightToggle printer={active} />
+      <ChamberLightToggle key={active.id} printer={active} />
 
       <CameraFeed printer={active} />
     </div>
