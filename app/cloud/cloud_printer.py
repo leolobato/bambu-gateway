@@ -110,6 +110,11 @@ class CloudPrinterClient:
             )
         return resolved
 
+    @property
+    def chamber_light_on(self) -> bool | None:
+        """Match the LAN client's readback interface."""
+        return self.chamber_light.on
+
     def get_status(self) -> PrinterStatus:
         with self._lock:
             status = self._status.model_copy()
