@@ -54,6 +54,18 @@ async def test_projection_and_native_contract(web, model, playback, legacy):
     assert not svc._hls
 
 
+@pytest.mark.parametrize("reported", [True, False, None])
+async def test_browser_preserves_available_light_readback(web, monkeypatch, reported):
+    from types import SimpleNamespace
+
+    client, svc, _ = web
+    svc.sync_printers([replace(CONFIG, machine_model="GM049")])
+    monkeypatch.setattr(svc, "get_client", lambda _: None)
+    monkeypatch.setattr(svc, "get_cloud_client", lambda _: SimpleNamespace(chamber_light_on=reported))
+    response = await client.get("/api/web/printers")
+    assert response.json()["printers"][0]["camera"]["chamber_light"]["on"] is reported
+
+
 async def test_disabled_and_offline(web):
     client, svc, snapshot = web
     assert (await client.get(BASE+"/status")).json()["state"] == "idle"

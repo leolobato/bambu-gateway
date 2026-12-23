@@ -29,7 +29,8 @@ stream template. Compressed picture payloads are muxed directly. This narrow
 profile requires 8-bit 4:2:0 AVC with monotonically advancing 90 kHz timestamps,
 no B frames and frequent IDRs (one or two seconds recommended). Discontinuities
 or parameter changes require a new generation. Unsupported streams fail closed.
-The transport assumptions still need supervised verification with real firmware.
+The transport has been exercised with a P2S. Other firmware revisions and
+stream configurations still need supervised verification.
 
 PyAV's HLS muxer uses custom memory I/O. Only closed objects cross the pipe.
 There are no temporary video paths, symlinks, persistent recordings or crash

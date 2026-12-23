@@ -565,8 +565,9 @@ class PrinterService:
         transport = "rtsps" if p2s else _classify_camera_transport(model)
         if not transport:
             return None
-        client = self._clients.get(config.serial)
-        light = ChamberLightInfo(on=client.chamber_light_on if client else False)
+        client = self.get_client(config.serial) or self.get_cloud_client(config.serial)
+        # Preserve the legacy fallback for clients without light readback.
+        light = ChamberLightInfo(on=getattr(client, "chamber_light_on", False))
         reason = None
         if transport == "tcp_jpeg":
             playback = "mjpeg"
