@@ -107,10 +107,15 @@ export async function setAmsFilament(
   );
 }
 
-export async function setChamberLight(printerId: string, on: boolean): Promise<void> {
+export async function setChamberLight(
+  printerId: string,
+  on: boolean,
+  signal?: AbortSignal,
+): Promise<void> {
   await fetchJson<unknown>(`/api/printers/${encodeURIComponent(printerId)}/light`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal,
     body: JSON.stringify({ on, node: 'chamber_light' }),
   });
 }

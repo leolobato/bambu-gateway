@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 
 import paho.mqtt.client as mqtt
 
+from app.chamber_light import ChamberLightState
 from app.config import PrinterConfig
 from app.hms_codes import current_error_description
 from app.models import (
@@ -659,8 +660,7 @@ class BambuMQTTClient:
         self._ams_units: list[dict] = []
         self._vt_tray: dict | None = None
         self._ams_module_types: dict[int, AMSType] = {}  # ams_id -> AMSType from get_version
-        # None until the printer reports its first `lights_report`.
-        self._chamber_light_on: bool | None = None
+        self.chamber_light = ChamberLightState()
         # Last command ack per command name (see extract_command_ack).
         self._command_acks: dict[str, dict] = {}
         self._lock = threading.Lock()
@@ -902,9 +902,8 @@ class BambuMQTTClient:
 
     @property
     def chamber_light_on(self) -> bool | None:
-        """Last-reported chamber light state; None until the printer reports."""
-        with self._lock:
-            return self._chamber_light_on
+        """Most recent chamber light state, if known and fresh."""
+        return self.chamber_light.on
 
     def send_start_drying(
         self,
@@ -1159,21 +1158,7 @@ class BambuMQTTClient:
                 speed_level_hold_until=self._speed_level_hold_until,
             )
 
-            # Lights report: [{"node": "chamber_light", "mode": "on"|"off"|"flashing"}, ...]
-            # Handled here (not in apply_print_payload) because chamber light
-            # state lives on a separate instance attribute, not PrinterStatus.
-            if "lights_report" in print_info:
-                raw = print_info["lights_report"]
-                if isinstance(raw, list):
-                    for entry in raw:
-                        if not isinstance(entry, dict):
-                            continue
-                        if entry.get("node") == "chamber_light":
-                            mode = entry.get("mode")
-                            if isinstance(mode, str):
-                                # Treat anything other than "off" as on — "flashing"
-                                # still emits light, and the UI only distinguishes on/off.
-                                self._chamber_light_on = mode.lower() != "off"
+            self.chamber_light.observe(print_info)
 
             # AMS state — shared parser, identical to the cloud path.
             ams_report = parse_ams_report(

@@ -9,6 +9,7 @@ import threading
 import time
 from typing import TYPE_CHECKING, AsyncIterator
 
+from app.chamber_light import ChamberLightState
 from app.models import AMSType, PrinterStatus
 from app.mqtt_client import (
     SPEED_LEVEL_HOLD_SECONDS,
@@ -75,6 +76,7 @@ class CloudPrinterClient:
         self._ams_module_types: dict[int, AMSType] = {}
         # Last command ack per command name (see extract_command_ack).
         self._command_acks: dict[str, dict] = {}
+        self.chamber_light = ChamberLightState()
         # Deadline below which reported spd_lvl is ignored in favour of an
         # optimistically-applied level (see apply_optimistic_speed).
         self._speed_level_hold_until = 0.0
@@ -236,6 +238,7 @@ class CloudPrinterClient:
             # the UI hides all controls for printers with online == False.
             self._status.online = True
             self._last_report_monotonic = time.monotonic()
+            self.chamber_light.observe(print_info)
             self._gcode_state = apply_print_payload(
                 self._status,
                 print_info,

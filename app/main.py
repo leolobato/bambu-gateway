@@ -1222,10 +1222,19 @@ async def set_print_speed(printer_id: str, body: SpeedRequest):
 
 @app.post("/api/printers/{printer_id}/light", response_model=CommandResponse)
 async def set_printer_light(printer_id: str, body: LightRequest):
+    # Dispatch of system.ledctrl is not a state report. Avoid re-serving the
+    # previous light state while awaiting a fresh lights_report.
+    started = time.monotonic()
+
+    def on_sent(client):
+        if body.node == "chamber_light":
+            client.chamber_light.discard_before(started)
+
     return await _run_control_command(
         printer_id,
         f"light:{body.node}:{'on' if body.on else 'off'}",
         build_light_command(body.on, node=body.node),
+        on_sent=on_sent,
         lan_action=lambda pid: printer_service.set_chamber_light(
             pid, body.on, node=body.node,
         ),

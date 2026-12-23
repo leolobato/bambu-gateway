@@ -499,7 +499,7 @@ class PrinterService:
     def get_all_statuses(self) -> list[PrinterStatus]:
         """Return status for every configured printer (LAN + cloud)."""
         statuses = [
-            self._attach_camera(client.get_status(), client)
+            self._attach_camera(client.get_status())
             for client in self._clients.values()
         ]
         if self._cloud_clients:
@@ -511,23 +511,24 @@ class PrinterService:
         """Return status for a single printer, or None if not found."""
         client = self._clients.get(printer_id)
         if client is not None:
-            return self._attach_camera(client.get_status(), client)
+            return self._attach_camera(client.get_status())
         if self._cloud_clients:
             cloud_client = self._cloud_clients.get(printer_id)
             if cloud_client is not None:
                 return self._attach_camera(cloud_client.get_status())
         return None
 
-    def _attach_camera(
-        self, status: PrinterStatus, client: BambuMQTTClient | None = None,
-    ) -> PrinterStatus:
+    def _chamber_light(self, serial: str) -> ChamberLightInfo:
+        client = self.get_client(serial) or self.get_cloud_client(serial)
+        return ChamberLightInfo(on=client.chamber_light.on if client else None)
+
+    def _attach_camera(self, status: PrinterStatus) -> PrinterStatus:
         """Populate ``status.camera`` from the printer's config + last-known state.
 
         Camera access is a direct connection to the printer's IP with the access
         code — independent of whether control/status flow over LAN MQTT or the
         cloud relay. So as long as the config has an IP + access code and a
-        classifiable model, it works for cloud printers too (``client`` is the
-        LAN client when present, used only to read the live chamber-light state).
+        classifiable model, it works for cloud printers too.
         Omits the camera when the model isn't classifiable or the config lacks
         IP/access code — iOS falls back to "not available".
         """
@@ -537,19 +538,11 @@ class PrinterService:
         transport = _classify_camera_transport(config.machine_model)
         if transport is None:
             return status
-        # Chamber-light control works on both transports; the live on/off state
-        # comes from the LAN client's lights_report. The cloud relay doesn't
-        # deliver that report, so the state defaults to False there (the toggle
-        # still works — only the readback is approximate).
-        light_on = client.chamber_light_on if client is not None else False
         status.camera = CameraInfo(
             ip=config.ip,
             access_code=config.access_code,
             transport=transport,
-            chamber_light=ChamberLightInfo(
-                supported=True,
-                on=light_on,
-            ),
+            chamber_light=self._chamber_light(status.id),
         )
         return status
 
