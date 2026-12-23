@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -15,6 +15,13 @@ import type { PrinterStatus } from '@/lib/api/types';
 
 export function PrintersSection() {
   const [mode, setMode] = useState<PrinterFormMode | null>(null);
+
+  const formTrigger = useRef<HTMLButtonElement | null>(null);
+
+  function openForm(next: PrinterFormMode, trigger: HTMLButtonElement | null) {
+    formTrigger.current = trigger;
+    setMode(next);
+  }
 
   const configsQuery = useQuery({
     queryKey: ['printer-configs'],
@@ -38,12 +45,12 @@ export function PrintersSection() {
 
   return (
     <section className="flex flex-col gap-2">
-      <header className="flex items-center justify-between px-1">
+      <header className="flex flex-wrap items-center justify-between gap-2 px-1">
         <h2 className="text-base font-semibold text-white">Printers</h2>
         <Button
           type="button"
-          onClick={() => setMode({ kind: 'add' })}
-          className="rounded-full h-8 px-3 bg-surface-1 hover:bg-surface-2 text-accent border-0 text-[13px] font-semibold"
+          onClick={(event) => openForm({ kind: 'add' }, event.currentTarget)}
+          className="rounded-full h-11 md:h-8 px-3 bg-surface-1 hover:bg-surface-2 text-accent border-0 text-[13px] font-semibold"
         >
           <Plus className="w-3.5 h-3.5 mr-1" aria-hidden /> Add Printer
         </Button>
@@ -61,13 +68,14 @@ export function PrintersSection() {
               key={printer.serial}
               printer={printer}
               liveStatus={statusBySerial.get(printer.serial)}
-              onEdit={() => setMode({ kind: 'edit', printer })}
+              onEdit={(trigger) => openForm({ kind: 'edit', printer }, trigger)}
             />
           ))
         )}
       </Card>
       <PrinterFormDialog
         mode={mode}
+        returnFocusRef={formTrigger}
         open={mode !== null}
         onClose={() => setMode(null)}
       />

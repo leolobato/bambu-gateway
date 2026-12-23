@@ -73,13 +73,41 @@ export function PrinterFormDialog({
   mode,
   open,
   onClose,
+  returnFocusRef,
 }: {
   mode: PrinterFormMode | null;
   open: boolean;
   onClose: () => void;
+  returnFocusRef?: React.RefObject<HTMLButtonElement>;
 }) {
   const queryClient = useQueryClient();
   const isEdit = mode?.kind === 'edit';
+
+  const [dialog, setDialog] = useState<HTMLDivElement | null>(null);
+
+  // On mobile the keyboard can shrink only the visual viewport, leaving dvh
+  // and the layout viewport unchanged. Follow it while the form is open.
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport || !dialog) return;
+
+    const reposition = () => {
+      dialog.style.setProperty('--visible-height', `${viewport.height}px`);
+      dialog.style.setProperty('--dialog-center', `${viewport.offsetTop + viewport.height / 2}px`);
+      const field = document.activeElement;
+      if (field instanceof HTMLInputElement && dialog.contains(field)) {
+        field.scrollIntoView({ block: 'nearest' });
+      }
+    };
+
+    reposition();
+    viewport.addEventListener('resize', reposition);
+    viewport.addEventListener('scroll', reposition);
+    return () => {
+      viewport.removeEventListener('resize', reposition);
+      viewport.removeEventListener('scroll', reposition);
+    };
+  }, [dialog]);
 
   const [state, setState] = useState<FormState>({
     name: '',
@@ -177,19 +205,30 @@ export function PrinterFormDialog({
         if (!o) onClose();
       }}
     >
-      <DialogContent className="bg-bg-1 border-border text-text-0 max-w-md">
-        <DialogHeader>
+      <DialogContent
+        ref={setDialog}
+        className="grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden rounded-lg bg-bg-1 border-border text-text-0 p-0"
+        onCloseAutoFocus={(event) => {
+          if (returnFocusRef?.current) {
+            event.preventDefault();
+            returnFocusRef.current.focus();
+          }
+        }}
+      >
+        <DialogHeader className="p-4 pr-14 text-left">
           <DialogTitle className="text-white">
             {isEdit ? 'Edit Printer' : 'Add Printer'}
           </DialogTitle>
+        </DialogHeader>
+        <form
+          onSubmit={handleSubmit}
+          className="flex min-w-0 flex-col gap-3 overflow-y-auto overscroll-contain scroll-pt-6 scroll-pb-10 px-4 pb-4 sm:px-6 sm:pb-6"
+        >
           <DialogDescription className="text-text-1">
             {isEdit
               ? 'Update connection details. Leave Access Code blank to keep the current value.'
               : 'Enter the printer connection details from Bambu Studio or the printer LCD.'}
           </DialogDescription>
-        </DialogHeader>
-
-        <form onSubmit={handleSubmit} className="flex flex-col gap-3">
           <Field
             label="Name"
             value={state.name}
@@ -200,6 +239,7 @@ export function PrinterFormDialog({
             label="Serial"
             value={state.serial}
             onChange={(serial) => setState((s) => ({ ...s, serial }))}
+            onBlur={() => setTouched((prev) => ({ ...prev, serial: true }))}
             error={touched.serial ? errors.serial : undefined}
             disabled={isEdit}
             required
@@ -208,6 +248,7 @@ export function PrinterFormDialog({
             label="IP Address"
             value={state.ip}
             onChange={(ip) => setState((s) => ({ ...s, ip }))}
+            onBlur={() => setTouched((prev) => ({ ...prev, ip: true }))}
             error={touched.ip ? errors.ip : undefined}
             placeholder="192.168.1.42"
             required
@@ -216,6 +257,7 @@ export function PrinterFormDialog({
             label="Access Code"
             value={state.access_code}
             onChange={(access_code) => setState((s) => ({ ...s, access_code }))}
+            onBlur={() => setTouched((prev) => ({ ...prev, access_code: true }))}
             error={touched.access_code ? errors.access_code : undefined}
             type="password"
             placeholder={isEdit ? 'Leave blank to keep current' : '8 digits'}
@@ -245,16 +287,16 @@ export function PrinterFormDialog({
               <SelectTrigger
                 id="default_plate_type"
                 aria-label="Default plate"
-                className="bg-bg-0 border-border text-text-0"
+                className="h-11 md:h-9 bg-bg-0 border-border text-text-0"
               >
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={NO_PLATE}>
+              <SelectContent className="max-w-[var(--radix-select-trigger-width)]">
+                <SelectItem value={NO_PLATE} className="min-h-11 md:min-h-0">
                   <span className="text-text-1">Use file's plate</span>
                 </SelectItem>
                 {plateTypeOptions.map((opt) => (
-                  <SelectItem key={opt.value} value={opt.value}>
+                  <SelectItem key={opt.value} value={opt.value} className="min-h-11 md:min-h-0">
                     {opt.label}
                   </SelectItem>
                 ))}
@@ -265,6 +307,7 @@ export function PrinterFormDialog({
           <DialogFooter className="mt-2 gap-2">
             <Button
               type="button"
+              className="min-h-11 md:min-h-0"
               variant="ghost"
               onClick={onClose}
               disabled={submit.isPending}
@@ -274,7 +317,7 @@ export function PrinterFormDialog({
             <Button
               type="submit"
               disabled={submit.isPending || hasErrors}
-              className="bg-gradient-to-r from-accent-strong to-accent text-white border-0"
+              className="min-h-11 md:min-h-0 bg-gradient-to-r from-accent-strong to-accent text-white border-0"
             >
               {submit.isPending ? 'Saving…' : isEdit ? 'Save changes' : 'Add Printer'}
             </Button>
@@ -289,6 +332,7 @@ function Field({
   label,
   value,
   onChange,
+  onBlur,
   error,
   type = 'text',
   placeholder,
@@ -298,6 +342,7 @@ function Field({
   label: string;
   value: string;
   onChange: (next: string) => void;
+  onBlur?: () => void;
   error?: string;
   type?: string;
   placeholder?: string;
@@ -316,11 +361,19 @@ function Field({
         type={type}
         value={value}
         onChange={(e) => onChange(e.target.value)}
+        onBlur={onBlur}
+        aria-required={required}
+        aria-invalid={!!error}
+        aria-describedby={error ? `${id}-error` : undefined}
         placeholder={placeholder}
         disabled={disabled}
-        className="bg-bg-0 border-border text-text-0"
+        className="h-11 md:h-9 bg-bg-0 border-border text-text-0"
       />
-      {error && <span className="text-[11px] text-danger">{error}</span>}
+      {error && (
+        <span id={`${id}-error`} role="alert" className="text-xs text-danger">
+          {error}
+        </span>
+      )}
     </div>
   );
 }
@@ -354,7 +407,7 @@ function MachineModelCombobox({
           id="machine_model"
           type="button"
           className={cn(
-            'flex items-center justify-between gap-2 h-9 px-3 rounded-md',
+            'flex items-center justify-between gap-2 h-11 md:h-9 px-3 rounded-md',
             'bg-bg-0 border border-border text-text-0 text-sm text-left',
             'hover:bg-surface-2 transition-colors duration-fast',
             'focus:outline-none focus:ring-2 focus:ring-ring',
@@ -364,9 +417,12 @@ function MachineModelCombobox({
           <ChevronDown className="w-4 h-4 shrink-0 opacity-50" aria-hidden />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-[--radix-popover-trigger-width] p-0 bg-bg-1 border-border">
-        <Command className="bg-transparent">
-          <CommandInput placeholder="Search machines…" />
+      <PopoverContent
+        align="start"
+        className="w-[--radix-popover-trigger-width] p-0 bg-bg-1 border-border"
+      >
+        <Command className="max-h-[var(--radix-popover-content-available-height)] bg-transparent">
+          <CommandInput className="h-11 text-base md:text-sm" placeholder="Search machines…" />
           <CommandList>
             <CommandEmpty>No machines match.</CommandEmpty>
             <CommandGroup>
@@ -376,7 +432,7 @@ function MachineModelCombobox({
                   onChange('');
                   setOpen(false);
                 }}
-                className="flex items-center gap-2"
+                className="flex items-center gap-2 min-h-11 md:min-h-0"
               >
                 <span className="flex-1 text-text-1">{NONE_LABEL}</span>
                 {!value && <Check className="w-4 h-4 text-accent shrink-0" aria-hidden />}
@@ -389,7 +445,7 @@ function MachineModelCombobox({
                     onChange(opt.value);
                     setOpen(false);
                   }}
-                  className="flex items-center gap-2"
+                  className="flex items-center gap-2 min-h-11 md:min-h-0"
                 >
                   <span className="flex-1 truncate">{opt.label}</span>
                   {opt.value === value && (

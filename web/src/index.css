@@ -54,3 +54,54 @@
     }
   }
 }
+
+@layer components {
+  /* The fixed navigation sits below Radix overlays. Reserve the same space
+     for the last item, keyboard focus scrolling and Sonner notifications. */
+  :root {
+    --app-nav-height: calc(4rem + env(safe-area-inset-bottom));
+  }
+
+  /* A wide route must not enlarge the layout viewport, which also moves
+     fixed elements off-screen. Keep both axes scrollable in one place. */
+  .app-shell {
+    height: 100dvh;
+    overflow: auto;
+    scroll-padding-bottom: calc(var(--app-nav-height) + 8px);
+    padding: env(safe-area-inset-top) env(safe-area-inset-right)
+      var(--app-nav-height) env(safe-area-inset-left);
+  }
+
+  .app-navigation {
+    height: var(--app-nav-height);
+    padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+
+  @screen md {
+    :root {
+      --app-nav-height: 0px;
+    }
+
+    .app-shell {
+      height: auto;
+      overflow: visible;
+      scroll-padding-bottom: auto;
+      padding-bottom: env(safe-area-inset-bottom);
+    }
+
+    .app-navigation {
+      height: auto;
+      padding: 0;
+    }
+  }
+
+  .dialog-content {
+    --gutter-x: calc(16px + max(env(safe-area-inset-left), env(safe-area-inset-right)));
+    --gutter-y: calc(16px + max(env(safe-area-inset-top), env(safe-area-inset-bottom)));
+    top: var(--dialog-center, 50%);
+    width: calc(100% - 2 * var(--gutter-x));
+    max-height: calc(min(100dvh, var(--visible-height, 100dvh)) - 2 * var(--gutter-y));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
