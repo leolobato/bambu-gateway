@@ -520,7 +520,7 @@ class PrinterService:
 
     def _chamber_light(self, serial: str) -> ChamberLightInfo:
         client = self.get_client(serial) or self.get_cloud_client(serial)
-        return ChamberLightInfo(on=client.chamber_light.on if client else None)
+        return ChamberLightInfo(on=client.chamber_light_on if client else None)
 
     def _attach_camera(self, status: PrinterStatus) -> PrinterStatus:
         """Populate ``status.camera`` from the printer's config + last-known state.
