@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
   ChevronRight,
   Download,
+  Ellipsis,
   FileDown,
   Info,
   Loader2,
@@ -25,7 +26,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { Progress } from '@/components/ui/progress';
+import { Progress, progressPercent } from '@/components/ui/progress';
 import {
   Popover,
   PopoverContent,
@@ -56,7 +57,8 @@ function isTerminal(status: SliceJobStatus): boolean {
   return TERMINAL_STATUSES.includes(status);
 }
 
-const STATUS_LABEL: Record<Exclude<SliceJobStatus, 'ready'>, string> = {
+const STATUS_LABEL: Record<SliceJobStatus, string> = {
+  ready: 'Ready',
   queued: 'Queued',
   slicing: 'Slicing',
   uploading: 'Uploading',
@@ -64,7 +66,8 @@ const STATUS_LABEL: Record<Exclude<SliceJobStatus, 'ready'>, string> = {
   cancelled: 'Cancelled',
 };
 
-const STATUS_CLASSES: Record<Exclude<SliceJobStatus, 'ready'>, string> = {
+const STATUS_CLASSES: Record<SliceJobStatus, string> = {
+  ready: 'bg-success/15 text-success border border-success/40',
   queued: 'bg-bg-1 text-text-1 border border-line',
   slicing: 'bg-accent/15 text-accent border border-accent/40',
   uploading: 'bg-accent/15 text-accent border border-accent/40',
@@ -97,6 +100,7 @@ export function SliceJobsList() {
   const jobsQuery = useQuery({
     queryKey: ['slice-jobs'],
     queryFn: listSliceJobs,
+    retry: false,
     // Poll fast while there's work in flight, slow when everything is settled.
     refetchInterval: (q) => {
       const data = q.state.data;
@@ -151,6 +155,9 @@ export function SliceJobsList() {
     onError: (e: Error) => toast.error(`Couldn't clear failed jobs: ${e.message}`),
   });
 
+  // Without cached data each poll goes back to pending. Keep the same
+  // alert mounted until a successful response, including during retries.
+  const showError = jobsQuery.isError || (jobsQuery.isPending && jobsQuery.errorUpdatedAt > 0);
   const jobs = jobsQuery.data ?? [];
   const sortedJobs = useMemo(
     () =>
@@ -180,45 +187,58 @@ export function SliceJobsList() {
 
   return (
     <Card className="p-4 bg-card border border-line flex flex-col gap-3">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-[14px] font-semibold text-text-0">Slice jobs</h2>
-        <div className="flex items-center gap-1">
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => clearFailedMut.mutate()}
-            disabled={failedCount === 0 || clearFailedMut.isPending}
-            className="h-auto py-1 px-2 text-text-1 text-[12px] font-semibold hover:text-danger"
-          >
-            {clearFailedMut.isPending ? (
-              <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" aria-hidden />
-            ) : null}
-            Clear failed{failedCount > 0 ? ` (${failedCount})` : ''}
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => clearMut.mutate()}
-            disabled={terminalCount === 0 || clearMut.isPending}
-            className="h-auto py-1 px-2 text-text-1 text-[12px] font-semibold hover:text-text-0"
-          >
-            {clearMut.isPending ? (
-              <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" aria-hidden />
-            ) : null}
-            Clear completed{terminalCount > 0 ? ` (${terminalCount})` : ''}
-          </Button>
-        </div>
+        {terminalCount > 0 && (
+          <div className="flex flex-wrap gap-1">
+            {failedCount > 0 && (
+              <ClearAction
+                failedOnly
+                count={failedCount}
+                disabled={clearFailedMut.isPending || clearMut.isPending || jobsQuery.isError}
+                onConfirm={() => clearFailedMut.mutate()}
+              />
+            )}
+            <ClearAction
+              count={terminalCount}
+              disabled={clearFailedMut.isPending || clearMut.isPending || jobsQuery.isError}
+              onConfirm={() => clearMut.mutate()}
+            />
+          </div>
+        )}
       </div>
 
-      {jobsQuery.isLoading ? (
+      {showError && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span role="alert" className="text-sm text-danger">
+            {jobsQuery.data ? 'Could not refresh slice jobs.' : 'Could not load slice jobs.'}
+          </span>
+          <Button
+            variant="outline"
+            className="min-h-11"
+            disabled={jobsQuery.isFetching}
+            onClick={() => jobsQuery.refetch()}
+          >
+            Retry
+          </Button>
+        </div>
+      )}
+      {jobsQuery.isLoading && !showError ? (
         <p className="text-[13px] text-text-1">Loading…</p>
       ) : sortedJobs.length === 0 ? (
-        <p className="text-[13px] text-text-1">
-          No slice jobs yet. Submit a 3MF above to get started.
-        </p>
+        !showError && (
+          <p className="text-[13px] text-text-1">
+            No slice jobs yet.{' '}
+            <Link to="/print" className="inline-flex min-h-11 items-center text-accent underline">
+              Go to Print
+            </Link>
+          </p>
+        )
       ) : (
         <div className="flex flex-col gap-2">
           {projects.map(({ filename, jobs: projectJobs }) => {
+            const active = projectJobs.filter((job) => !isTerminal(job.status)).length;
+            const failed = projectJobs.filter((job) => job.status === 'failed').length;
             const isExpanded = expandedProjects.has(filename);
             const toggle = () => {
               setExpandedProjects((prev) => {
@@ -244,9 +264,9 @@ export function SliceJobsList() {
                   type="button"
                   onClick={toggle}
                   aria-expanded={isExpanded}
-                  className="flex items-center justify-between gap-2 px-3 py-2 text-left hover:bg-bg-1/40 rounded-lg"
+                  className="flex min-h-11 items-center justify-between gap-2 px-3 py-2 text-left hover:bg-bg-1/40 rounded-lg"
                 >
-                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <span className="flex items-center gap-2 min-w-0 flex-1">
                     {thumbnailUrl && (
                       <img
                         src={thumbnailUrl}
@@ -256,22 +276,24 @@ export function SliceJobsList() {
                         loading="lazy"
                       />
                     )}
-                    <h3 className="text-[14px] font-semibold text-text-0 truncate">
-                      {filename}
-                    </h3>
-                  </div>
-                  <span className="flex items-center gap-2 shrink-0">
-                    <span className="text-[12px] text-text-1">
-                      {projectJobs.length} {projectJobs.length === 1 ? 'job' : 'jobs'}
+                    <span className="min-w-0">
+                      <span className="block truncate text-[14px] font-semibold text-text-0">
+                        {filename}
+                      </span>
+                      <span className="flex flex-wrap gap-x-2 text-[12px] text-text-1">
+                        <span>{projectJobs.length} {projectJobs.length === 1 ? 'job' : 'jobs'}</span>
+                        {active > 0 && <span className="text-accent">{active} active</span>}
+                        {failed > 0 && <span className="text-danger">{failed} failed</span>}
+                      </span>
                     </span>
-                    <ChevronRight
-                      className={cn(
-                        'h-4 w-4 text-text-1 transition-transform duration-200',
-                        isExpanded && 'rotate-90',
-                      )}
-                      aria-hidden
-                    />
                   </span>
+                  <ChevronRight
+                    className={cn(
+                      'h-4 w-4 shrink-0 text-text-1 transition-transform duration-200',
+                      isExpanded && 'rotate-90',
+                    )}
+                    aria-hidden
+                  />
                 </button>
                 {isExpanded && (
                   <ul className="flex flex-col gap-2 px-2 pb-2 pt-1">
@@ -287,7 +309,6 @@ export function SliceJobsList() {
                         onPrint={() => navigate(`/print?reprint=${encodeURIComponent(job.job_id)}`)}
                         isCancelling={cancelMut.isPending && cancelMut.variables === job.job_id}
                         isDeleting={deleteMut.isPending && deleteMut.variables === job.job_id}
-                        isPrinting={false}
                       />
                     ))}
                   </ul>
@@ -309,7 +330,6 @@ function SliceJobRow({
   onPrint,
   isCancelling,
   isDeleting,
-  isPrinting,
 }: {
   job: SliceJob;
   printerName: string | null;
@@ -318,167 +338,154 @@ function SliceJobRow({
   onPrint: () => void;
   isCancelling: boolean;
   isDeleting: boolean;
-  isPrinting: boolean;
 }) {
+  const [showMore, setShowMore] = useState(false);
   const terminal = isTerminal(job.status);
-  const showProgress =
-    job.status === 'slicing' ||
-    job.status === 'uploading' ||
-    job.status === 'queued';
+  const progress = progressPercent(job.progress);
   const hasOutput = (job.output_size ?? 0) > 0;
   const isReprintable =
     job.status === 'failed' || job.status === 'cancelled';
   const canPrint = (job.status === 'ready' || isReprintable) && hasOutput;
   const canDownload = job.status === 'ready';
-  const rowBusy = isCancelling || isDeleting || isPrinting;
+  const rowBusy = isCancelling || isDeleting;
 
-  const showThumbnail = job.has_thumbnail;
   const showSummary = hasPrintEstimate(job.estimate);
 
   return (
-    <li className="rounded-lg border border-line bg-surface-0 p-3 flex flex-col gap-2">
+    <li className="rounded-lg border border-line bg-surface-0 p-3 flex flex-col gap-2 [overflow-wrap:anywhere]">
       <div className="flex items-start gap-3">
-        {showThumbnail && (
+        {job.has_thumbnail && (
           <img
             src={sliceJobThumbnailUrl(job.job_id)}
             alt=""
             aria-hidden
-            className="h-14 w-14 flex-shrink-0 rounded-md border border-line bg-bg-1 object-contain"
+            className="h-10 w-10 sm:h-14 sm:w-14 shrink-0 rounded-md border border-line bg-bg-1 object-contain"
             loading="lazy"
           />
         )}
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="text-[14px] font-semibold text-text-0">
+            {job.filename || '(unnamed)'}
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-2">
             <span
-              className="text-[14px] font-semibold text-text-0 truncate"
-              title={job.filename}
+              className={cn(
+                'rounded-full px-2 py-0.5 text-[11px] font-semibold',
+                STATUS_CLASSES[job.status],
+              )}
             >
-              {job.filename}
+              {STATUS_LABEL[job.status]}
+              {!terminal && progress != null && ` ${progress}%`}
             </span>
-            {job.status !== 'ready' && (
-              <span
-                className={cn(
-                  'rounded-full px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap',
-                  STATUS_CLASSES[job.status],
-                )}
-              >
-                {STATUS_LABEL[job.status]}
-                {showProgress ? ` ${job.progress}%` : ''}
-              </span>
-            )}
             {job.auto_print && (
               <span className="rounded-full px-2 py-0.5 text-[11px] font-semibold bg-bg-1 text-text-1 border border-line">
                 Auto-print
               </span>
             )}
           </div>
-          <div className="text-[12px] text-text-1 mt-0.5 truncate">
-            {[printerName, formatRelativeTime(job.created_at)]
-              .filter(Boolean)
-              .join(' · ')}
+          <div className="text-[12px] text-text-1 mt-1">
+            {[printerName, formatRelativeTime(job.created_at)].filter(Boolean).join(' · ')}
           </div>
-          {showProgress && job.phase && (
-            <div
-              className="text-[12px] text-text-1 mt-0.5 truncate"
-              title={job.phase}
-            >
-              {job.phase}
-            </div>
-          )}
-          {job.error && (
-            <div className="text-[12px] text-danger mt-1 break-words">
-              {job.error}
-            </div>
-          )}
         </div>
-        <div className="flex items-center gap-1 flex-shrink-0">
-          {showSummary && (
-            <Popover>
-              <PopoverTrigger asChild>
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="ghost"
-                  aria-label={`Show summary for ${job.filename}`}
-                  title="Summary"
-                  className="h-10 w-10 text-text-1 hover:text-text-0"
-                >
-                  <Info className="h-4 w-4" aria-hidden />
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent
-                align="end"
-                className="w-[320px] border-line bg-bg-1 p-0"
-              >
-                <PrintEstimationCard
-                  estimate={job.estimate}
-                  className="border-0 bg-transparent shadow-none p-3"
-                />
-              </PopoverContent>
-            </Popover>
-          )}
-          {canPrint && (
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              onClick={onPrint}
-              disabled={rowBusy}
-              aria-label={`Open ${job.filename} to reprint`}
-              title="Open to reprint"
-              className="h-10 w-10 text-accent hover:text-accent"
-            >
-              {isPrinting ? (
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-              ) : (
-                <Printer className="h-4 w-4" aria-hidden />
-              )}
-            </Button>
-          )}
-          <a
-            href={sliceJobInputUrl(job.job_id)}
-            download
-            aria-label={`Download prepared original 3MF for ${job.filename}`}
-            title="Download prepared original 3MF"
-            className={cn(
-              'inline-flex h-10 w-10 items-center justify-center rounded-md text-text-1 hover:text-text-0',
-              rowBusy && 'pointer-events-none opacity-50',
-            )}
-            tabIndex={rowBusy ? -1 : 0}
+      </div>
+      {job.error && <p className="text-[12px] text-danger">{job.error}</p>}
+      {!terminal && (
+        <>
+          {job.phase && <div className="text-[12px] text-text-1">{job.phase}</div>}
+          <Progress
+            value={progress}
+            aria-label={`Slicing progress for ${job.filename}`}
+            className="h-2 bg-bg-1 [&>div]:bg-gradient-to-r [&>div]:from-accent-strong [&>div]:to-accent"
+          />
+        </>
+      )}
+      <div className="flex flex-wrap items-center gap-1">
+        {canPrint && (
+          <Button
+            type="button"
+            onClick={onPrint}
+            disabled={rowBusy}
+            aria-label={`Reprint ${job.filename}`}
+            className="min-h-11 px-2"
           >
-            <FileDown className="h-4 w-4" aria-hidden />
-          </a>
-          {canDownload && (
+            <Printer aria-hidden />
+            Reprint
+          </Button>
+        )}
+        {!terminal && (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={onCancel}
+            disabled={rowBusy}
+            aria-label={`Cancel slice job for ${job.filename}`}
+            className="min-h-11 px-2 text-danger"
+          >
+            {isCancelling ? <Loader2 className="animate-spin" aria-hidden /> : <X aria-hidden />}
+            Cancel
+          </Button>
+        )}
+        {showSummary && (
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                aria-label={`Show summary for ${job.filename}`}
+                title="Summary"
+                className="h-11 w-11 text-text-1"
+              >
+                <Info aria-hidden />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent
+              align="end"
+              aria-label="Print summary"
+              collisionPadding={12}
+              className="w-[320px] max-w-[calc(100vw-24px)] max-h-[var(--radix-popover-content-available-height)] overflow-auto border-line bg-bg-1 p-0"
+            >
+              <PrintEstimationCard
+                estimate={job.estimate}
+                className="border-0 bg-transparent shadow-none p-3"
+              />
+            </PopoverContent>
+          </Popover>
+        )}
+        <Button
+          type="button"
+          variant="ghost"
+          aria-label={`More actions for ${job.filename}`}
+          aria-expanded={showMore}
+          className="min-h-11 px-2 ml-auto"
+          onClick={() => setShowMore((value) => !value)}
+        >
+          <Ellipsis className="hidden sm:block" aria-hidden />
+          More
+        </Button>
+      </div>
+      {showMore && (
+        <div className="flex flex-wrap gap-1 border-t border-line pt-1">
+          <Button asChild variant="ghost" className="h-auto min-h-11 whitespace-normal px-2">
             <a
-              href={sliceJobOutputUrl(job.job_id)}
+              href={rowBusy ? undefined : sliceJobInputUrl(job.job_id)}
               download
-              aria-label={`Download sliced 3MF for ${job.filename}`}
-              title="Download sliced 3MF"
-              className={cn(
-                'inline-flex h-10 w-10 items-center justify-center rounded-md text-text-1 hover:text-text-0',
-                rowBusy && 'pointer-events-none opacity-50',
-              )}
-              tabIndex={rowBusy ? -1 : 0}
+              aria-label={`Download prepared original 3MF for ${job.filename}`}
             >
-              <Download className="h-4 w-4" aria-hidden />
+              <FileDown aria-hidden />
+              Download prepared original 3MF
             </a>
-          )}
-          {!terminal && (
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              onClick={onCancel}
-              disabled={rowBusy}
-              aria-label={`Cancel slice job for ${job.filename}`}
-              title="Cancel"
-              className="h-10 w-10 text-danger hover:text-danger"
-            >
-              {isCancelling ? (
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-              ) : (
-                <X className="h-4 w-4" aria-hidden />
-              )}
+          </Button>
+          {canDownload && (
+            <Button asChild variant="ghost" className="h-auto min-h-11 whitespace-normal px-2">
+              <a
+                href={rowBusy ? undefined : sliceJobOutputUrl(job.job_id)}
+                download
+                aria-label={`Download sliced 3MF for ${job.filename}`}
+              >
+                <Download aria-hidden />
+                Download sliced 3MF
+              </a>
             </Button>
           )}
           <DeleteAction
@@ -488,15 +495,51 @@ function SliceJobRow({
             isDeleting={isDeleting}
           />
         </div>
-      </div>
-      {showProgress && (
-        <Progress
-          value={Math.max(0, Math.min(100, job.progress))}
-          aria-label={`Slicing progress for ${job.filename}`}
-          className="h-2 bg-bg-1 [&>div]:bg-gradient-to-r [&>div]:from-accent-strong [&>div]:to-accent"
-        />
       )}
     </li>
+  );
+}
+
+function ClearAction({
+  failedOnly = false,
+  count,
+  disabled,
+  onConfirm,
+}: {
+  failedOnly?: boolean;
+  count: number;
+  disabled: boolean;
+  onConfirm: () => void;
+}) {
+  const label = failedOnly ? 'Clear failed' : 'Clear completed';
+  return (
+    <AlertDialog>
+      <AlertDialogTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          disabled={disabled}
+          className="min-h-11 px-2 text-text-1 text-[12px] font-semibold"
+        >
+          {label} ({count})
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{label} jobs ({count})?</AlertDialogTitle>
+          <AlertDialogDescription>
+            This permanently removes {failedOnly ? 'failed' : 'ready, failed and cancelled'} jobs
+            and their files. Active jobs are kept.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel className="min-h-11">Cancel</AlertDialogCancel>
+          <AlertDialogAction className="min-h-11" disabled={disabled} onClick={onConfirm}>
+            {label}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 
@@ -516,21 +559,21 @@ function DeleteAction({
       <AlertDialogTrigger asChild>
         <Button
           type="button"
-          size="icon"
           variant="ghost"
           disabled={disabled}
           aria-label={`Delete slice job for ${filename}`}
           title="Delete"
-          className="h-10 w-10 text-text-1 hover:text-danger"
+          className="min-h-11 px-2 text-danger"
         >
           {isDeleting ? (
             <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
           ) : (
             <Trash2 className="h-4 w-4" aria-hidden />
           )}
+          Delete
         </Button>
       </AlertDialogTrigger>
-      <AlertDialogContent>
+      <AlertDialogContent className="max-h-[90dvh] overflow-y-auto [overflow-wrap:anywhere]">
         <AlertDialogHeader>
           <AlertDialogTitle>Delete this slice job?</AlertDialogTitle>
           <AlertDialogDescription>
@@ -539,8 +582,8 @@ function DeleteAction({
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction onClick={onConfirm}>Delete</AlertDialogAction>
+          <AlertDialogCancel className="min-h-11">Cancel</AlertDialogCancel>
+          <AlertDialogAction className="min-h-11" onClick={onConfirm}>Delete</AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

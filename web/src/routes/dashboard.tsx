@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { PrinterPicker } from '@/components/printer-picker';
 import { HeroCard } from '@/components/dashboard/hero-card';
@@ -31,6 +32,8 @@ export default function DashboardRoute() {
     retry: false,
   });
 
+  // Keep the alert mounted while polling after an initial failure.
+  const amsUnavailable = amsQuery.isError || (amsQuery.isPending && amsQuery.errorUpdatedAt > 0);
   const printers = printersQuery.data?.printers ?? [];
 
   // Default-pick the first printer once the list arrives, or recover when the
@@ -53,11 +56,15 @@ export default function DashboardRoute() {
         <h1 className="text-[28px] font-extrabold tracking-tight text-white">Dashboard</h1>
       </header>
 
-      <PrinterPicker
-        printers={printers}
-        activeId={active.id}
-        onChange={setActivePrinterId}
-      />
+      {printers.length > 1 && (
+        <div className="[&_button]:min-h-11 [overflow-wrap:anywhere]">
+          <PrinterPicker
+            printers={printers}
+            activeId={active.id}
+            onChange={setActivePrinterId}
+          />
+        </div>
+      )}
 
       <HeroCard printer={active} />
 
@@ -65,8 +72,21 @@ export default function DashboardRoute() {
 
       <ControlButtons printer={active} />
 
-      {amsQuery.data && (
+      {amsUnavailable ? (
+        <Card className="flex flex-wrap items-center justify-between gap-2 p-4">
+          <span role="alert" className="text-sm">AMS status unavailable.</span>
+          <Button
+            variant="outline"
+            className="min-h-11"
+            onClick={() => amsQuery.refetch()}
+            disabled={amsQuery.isFetching}
+          >
+            Retry
+          </Button>
+        </Card>
+      ) : amsQuery.data && (
         <AmsSection
+          key={active.id}
           printerId={active.id}
           ams={amsQuery.data}
           activeTrayId={active.active_tray}
@@ -82,10 +102,10 @@ function DashboardLoading() {
       <Skeleton className="h-9 w-48" />
       <Skeleton className="h-10 w-full max-w-md rounded-full" />
       <Skeleton className="h-44 w-full rounded-2xl" />
-      <div className="grid grid-cols-3 gap-2.5">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
         <Skeleton className="h-20 rounded-xl" />
         <Skeleton className="h-20 rounded-xl" />
-        <Skeleton className="h-20 rounded-xl" />
+        <Skeleton className="col-span-2 sm:col-span-1 h-20 rounded-xl" />
       </div>
     </div>
   );
@@ -95,7 +115,7 @@ function DashboardError({ detail }: { detail: string }) {
   return (
     <div className="flex flex-col gap-6">
       <h1 className="text-[28px] font-extrabold tracking-tight text-white">Dashboard</h1>
-      <Card className="p-4 bg-card border-danger/40 text-sm text-text-0">
+      <Card role="alert" className="p-4 bg-card [overflow-wrap:anywhere] border-danger/40 text-sm text-text-0">
         Failed to load printer status: <span className="font-mono">{detail}</span>
       </Card>
     </div>
