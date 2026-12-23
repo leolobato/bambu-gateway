@@ -135,10 +135,17 @@ def test_stop_drying_route_dispatches_to_cloud(cloud_control_app):
 
 
 def test_light_route_dispatches_to_cloud(cloud_control_app):
-    resp = cloud_control_app.post(
-        "/api/printers/DEV1/light", json={"on": True},
-    )
-    assert resp.status_code in (200, 204), resp.text
+    from app.main import app
+
+    light = app.state.cloud_printers["DEV1"].chamber_light
+    light.observe({"lights_report": [{"node": "chamber_light", "mode": "off"}]})
+    path = "/api/printers/DEV1/light"
+    assert cloud_control_app.post(path, json={"on": True, "node": "work_light"}).is_success
+    assert light.on is False
+    resp = cloud_control_app.post(path, json={"on": True})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["confirmed"] is None
+    assert light.on is None
 
 
 def test_auto_refill_route_dispatches_to_cloud(cloud_control_app):
