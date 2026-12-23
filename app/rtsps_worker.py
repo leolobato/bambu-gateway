@@ -19,6 +19,7 @@ import struct
 import sys
 from datetime import datetime, timezone
 from fractions import Fraction
+from itertools import chain
 from urllib.request import (
     HTTPDigestAuthHandler, Request, parse_http_list, parse_keqv_list,
 )
@@ -74,7 +75,26 @@ def read_exact(stream, length):
     return data
 
 
-def response(stream):
+def interleaved_packet(stream):
+    magic, channel, size = struct.unpack(">BBH", read_exact(stream, 4))
+    if magic != 36 or channel not in (0, 1) or not size:
+        raise InvalidVideo
+    return channel, read_exact(stream, size)
+
+
+def response(stream, early=None):
+    # Some P2S firmware sends interleaved media before the PLAY response.
+    # Keep the first picture intact, but only consume it after PLAY succeeds.
+    if early is not None:
+        size = 0
+        while stream.peek(1)[:1] == b"$":
+            if len(early) >= 64:
+                raise InvalidVideo
+            channel, packet = interleaved_packet(stream)
+            size += len(packet)
+            if size > 1024 * 1024:
+                raise InvalidVideo
+            early.append((channel, packet))
     status = stream.readline(1024).split()
     if len(status) < 2 or status[0] != b"RTSP/1.0":
         raise InvalidVideo
@@ -104,6 +124,7 @@ class Camera:
         self.password = source.access_code
         self.challenge = None
         self.seq = 0
+        self.early = []
 
     def request(self, method, url, extra):
         for attempt in range(2):
@@ -117,7 +138,8 @@ class Camera:
                     raise PermissionError
                 msg += f"Authorization: Digest {auth}\r\n"
             self.sock.sendall((msg + "\r\n").encode("ascii"))
-            code, headers, body = response(self.stream)
+            self.early.clear()
+            code, headers, body = response(self.stream, self.early if method == "PLAY" else None)
             if int(headers["cseq"]) != self.seq:
                 raise InvalidVideo
             if code == 200:
@@ -154,16 +176,12 @@ class Camera:
         self.request("PLAY", self.base, f"Session: {session}")
         params = re.search(r"sprop-parameter-sets=([a-zA-Z0-9/+=,]+)", video)
         initial = [base64.b64decode(s, validate=True) for s in params[1].split(",")] if params else []
-        return units(self.stream, int(codec[1]), initial)
+        return units(self.stream, int(codec[1]), initial, self.early)
 
 
-def rtp(stream, payload_type):
+def rtp(stream, payload_type, early=()):
     previous = None
-    while True:
-        magic, channel, size = struct.unpack(">BBH", read_exact(stream, 4))
-        if magic != 36 or channel not in (0, 1):
-            raise InvalidVideo
-        packet = read_exact(stream, size)
+    for channel, packet in chain(early, iter(lambda: interleaved_packet(stream), None)):
         if channel == 1:  # RTCP
             continue
         flags, kind, seq, timestamp, ssrc = struct.unpack_from(">BBHII", packet)
@@ -181,7 +199,7 @@ def rtp(stream, payload_type):
         yield timestamp, bool(kind & 128), packet[offset:end]
 
 
-def units(stream, payload_type, initial):
+def units(stream, payload_type, initial, early=()):
     """RFC 6184 non-interleaved H.264. Yield one Annex B access unit per marker."""
     params = {}
     nals = list(initial)
@@ -189,7 +207,7 @@ def units(stream, payload_type, initial):
     total = 0
     last = first = None
     timestamp = None
-    for stamp, marker, payload in rtp(stream, payload_type):
+    for stamp, marker, payload in rtp(stream, payload_type, early):
         if timestamp is not None and timestamp != stamp:
             raise Discontinuity
         timestamp = stamp
@@ -283,7 +301,10 @@ def remux(av, frames):
     previous = next(frames)
     with av.open(io.BytesIO(previous[2]), format="h264") as probe, av.open(
         "mem://live/index.m3u8", "w", format="hls", io_open=ObjectWriter,
-        options={"hls_time": "1", "hls_segment_type": "fmp4", "hls_list_size": "6",
+        # P2S keyframes can be about 998 ms apart. A hard 1 s minimum
+        # doubles the first segment and changes TARGETDURATION when it
+        # expires. Cut on the first nearby IDR without retiming packets.
+        options={"hls_time": "0.95", "hls_segment_type": "fmp4", "hls_list_size": "6",
                  "hls_segment_filename": "mem://live/%d.m4s",
                  "hls_flags": "independent_segments+program_date_time+omit_endlist"},
     ) as output:
@@ -293,6 +314,7 @@ def remux(av, frames):
                 {"Constrained Baseline", "Baseline", "Main", "High"}):
             raise InvalidVideo
         stream = output.add_stream_from_template(video)
+        stream.time_base = CLOCK  # keep the native 90 kHz RTP timing in fMP4
         last_key = 0
         for current in frames:
             pts, key, data = previous

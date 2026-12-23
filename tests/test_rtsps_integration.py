@@ -19,7 +19,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from PIL import Image, ImageDraw
 
 from app import hls_camera as camera
-from app.rtsps_worker import Discontinuity, units
+from app.rtsps_worker import Discontinuity, InvalidVideo, response, units
 
 av = pytest.importorskip("av")
 PASSWORD = "fake:@/code!"
@@ -58,13 +58,13 @@ def frame_bytes(index, nals):
             yield index * 9000, 224 if marker else 96, payload
 
 
-def interleaved(frames):
+def interleaved(frames, *, step=9000):
     seq = 0
     for index, nals in enumerate(frames):
         data = bytearray()
         for stamp, kind, payload in frame_bytes(index, nals):
             data.extend(struct.pack(">BBHBBHII", 36, 0, len(payload)+12, 128, kind,
-                                    seq % 65536, stamp, 1) + payload)
+                                    seq % 65536, stamp // 9000 * step, 1) + payload)
             seq += 1
         yield bytes(data)
 
@@ -123,12 +123,18 @@ async def fixture(tmp_path, monkeypatch, *, mode="ok", interval=1, realtime=Fals
                                 f"a=rtpmap:96 {codec}/90000\r\na=control:trackID=0\r\n")
                     elif method == "SETUP":
                         headers = "Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\nSession: abc\r\n"
+                if method == "PLAY":
+                    packets = interleaved(frames * (20 if realtime else 1),
+                                          step=8984 if mode == "fast" else 9000)
+                    if mode == "early":
+                        writer.write(struct.pack(">BBH", 36, 1, 4) + b"rtcp")
+                        writer.write(next(packets))
                 writer.write((f"RTSP/1.0 {status}\r\nCSeq: {seq}\r\n{headers}"
                               f"Content-Length: {len(body)}\r\n\r\n{body}").encode())
                 await writer.drain()
                 if method == "PLAY":
                     break
-            for data in interleaved(frames * (20 if realtime else 1)):
+            for data in packets:
                 writer.write(data)
                 await writer.drain()
                 await asyncio.sleep(0.1 if realtime else 0)
@@ -181,9 +187,18 @@ def pictures(packet):
         data = data[4+size:]
 
 
-@pytest.mark.parametrize("interval", [1, 2])
-async def test_tls_digest_copy_and_decode(tmp_path, monkeypatch, interval):
-    async with fixture(tmp_path, monkeypatch, interval=interval) as (src, frames, requests, procs):
+@pytest.mark.parametrize("data", [
+    b"$\x02\x00\x01x", b"$\x00\x00\x00", b"$\x01\x00\x01x" * 65,
+    (b"$\x01\xff\xff" + b"x" * 65535) * 17,
+])
+def test_reject_bad_or_excessive_early_media(data):
+    with pytest.raises(InvalidVideo):
+        response(io.BufferedReader(io.BytesIO(data)), [])
+
+
+@pytest.mark.parametrize("interval,mode", [(1, "ok"), (2, "ok"), (1, "early"), (1, "fast")])
+async def test_tls_digest_copy_and_decode(tmp_path, monkeypatch, interval, mode):
+    async with fixture(tmp_path, monkeypatch, interval=interval, mode=mode) as (src, frames, requests, procs):
         session = camera.HlsCameraSession(src, asyncio.Semaphore(1))
         await asyncio.gather(session.ensure_started(), session.ensure_started())
         try:
@@ -206,7 +221,8 @@ async def test_tls_digest_copy_and_decode(tmp_path, monkeypatch, interval):
                     assert len(packets) == 10 * interval
                     for i, packet in enumerate(packets):
                         index = seq * interval * 10 + i
-                        assert packet.pts * packet.time_base == Fraction(index, 10)
+                        step = 8984 if mode == "fast" else 9000
+                        assert packet.pts * packet.time_base == Fraction(index * step, 90000)
                         assert list(pictures(packet)) == [
                             nal for nal in frames[index] if nal[0] & 31 in (1, 5)]
                 with av.open(io.BytesIO(data)) as mp4:
