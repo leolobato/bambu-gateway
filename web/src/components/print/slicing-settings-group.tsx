@@ -65,15 +65,15 @@ export function SlicingSettingsGroup({
           disabled={disabled}
         />
         <Separator className="bg-border" />
-        <div className="flex items-center justify-between gap-4 py-3">
+        <div className="flex items-center flex-wrap justify-between gap-2 py-2">
           <span className="text-sm text-text-0">Copies</span>
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 max-w-full items-center gap-[8px]">
             <button
               type="button"
               aria-label="Decrease copies"
               disabled={disabled || settings.copies <= 1}
               onClick={() => setCopies(settings.copies - 1)}
-              className="flex h-7 w-7 items-center justify-center rounded-md border border-border bg-transparent text-text-1 hover:bg-surface-1 disabled:opacity-40 disabled:cursor-not-allowed"
+              className="flex h-11 w-[44px] shrink-0 items-center justify-center rounded-md border border-border bg-transparent text-text-1 hover:bg-surface-1 disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <Minus className="h-3.5 w-3.5" />
             </button>
@@ -93,7 +93,7 @@ export function SlicingSettingsGroup({
                 const v = parseInt(e.target.value, 10);
                 setCopies(Number.isNaN(v) ? 1 : v);
               }}
-              className="w-12 rounded-md border border-border bg-transparent text-center text-sm tabular-nums text-text-1 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-40 py-1"
+              className="min-h-11 w-14 min-w-0 rounded-md border border-border bg-transparent text-center text-base tabular-nums text-text-1 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-40 py-1"
               aria-label="Copies"
             />
             <button
@@ -101,7 +101,7 @@ export function SlicingSettingsGroup({
               aria-label="Increase copies"
               disabled={disabled || settings.copies >= 100}
               onClick={() => setCopies(settings.copies + 1)}
-              className="flex h-7 w-7 items-center justify-center rounded-md border border-border bg-transparent text-text-1 hover:bg-surface-1 disabled:opacity-40 disabled:cursor-not-allowed"
+              className="flex h-11 w-[44px] shrink-0 items-center justify-center rounded-md border border-border bg-transparent text-text-1 hover:bg-surface-1 disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <Plus className="h-3.5 w-3.5" />
             </button>

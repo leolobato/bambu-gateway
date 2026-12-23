@@ -32,8 +32,28 @@ export function FilamentMappingRow({
     : '';
   const projectName = filament.setting_id || `Filament ${filament.index + 1}`;
 
+  const trayLabel = selectedTray
+    ? `Tray ${selectedTray.slot + 1}${selectedTrayDetail ? ` · ${selectedTrayDetail}` : ''}`
+    : selectedTraySlot >= 0 ? `Tray ${selectedTraySlot + 1} (unavailable)` : 'No tray selected';
+
+  if (disabled) {
+    return (
+      <div className="py-2 text-sm">
+        <div className="flex items-center gap-2 text-text-1">
+          {projectColor && <span className="size-3 shrink-0 rounded-full" style={{ backgroundColor: projectColor }} />}
+          <span>{projectName}</span>
+        </div>
+        <div className="flex items-center gap-2">
+          <span aria-hidden>→</span>
+          {selectedTrayColor && <span className="size-3 shrink-0 rounded-full" style={{ backgroundColor: selectedTrayColor }} />}
+          <span>{trayLabel}</span>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="flex items-center justify-between gap-3 py-3">
+    <div className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
       <div className="flex items-center gap-2.5 min-w-0">
         <span
           className={cn(
@@ -47,20 +67,16 @@ export function FilamentMappingRow({
           <span className="text-[11px] font-semibold uppercase tracking-wider text-text-2">
             {filament.type || '—'}
           </span>
-          <span className="text-sm text-text-0 truncate">{projectName}</span>
+          <span className="text-sm text-text-0">{projectName}</span>
         </div>
       </div>
       <Select
         value={String(selectedTraySlot)}
         onValueChange={(v) => onChange(Number(v))}
-        disabled={disabled}
       >
         <SelectTrigger
           aria-label={`Map ${projectName} to AMS tray`}
-          className={cn(
-            'h-auto py-1 px-2 max-w-[55%] border-0 bg-transparent text-text-1 text-sm',
-            'focus:ring-0 focus:ring-offset-0',
-          )}
+          className="h-auto min-h-11 gap-1 px-2 whitespace-normal text-left sm:max-w-[55%] [&>svg]:shrink-0"
         >
           {/*
             Wrapper is a <div> (not <span>) on purpose: SelectTrigger's base
@@ -69,7 +85,6 @@ export function FilamentMappingRow({
             width. A div doesn't match that selector, so flex + the dot work.
           */}
           <div className="flex items-center gap-1.5 min-w-0">
-            <span aria-hidden>→</span>
             {selectedTrayColor && (
               <span
                 className="shrink-0 w-3 h-3 rounded-full"
@@ -77,20 +92,16 @@ export function FilamentMappingRow({
                 aria-hidden
               />
             )}
-            <span className="truncate">
-              {selectedTray
-                ? `Tray ${selectedTray.slot + 1}${selectedTrayDetail ? ` · ${selectedTrayDetail}` : ''}`
-                : 'Skip'}
-            </span>
+            <span>{selectedTraySlot < 0 ? 'Skip' : trayLabel}</span>
           </div>
         </SelectTrigger>
-        <SelectContent>
-          <SelectItem value="-1">Skip (use file's profile)</SelectItem>
+        <SelectContent className="max-w-[calc(100vw-2rem)]">
+          <SelectItem className="min-h-11" value="-1">Skip (use file's profile)</SelectItem>
           {trays.map((tray) => {
             const trayColor = normalizeTrayColor(tray.tray_color);
             const detail = [tray.tray_type, tray.matched_filament?.name].filter(Boolean).join(' · ');
             return (
-              <SelectItem key={`${tray.ams_id}-${tray.slot}`} value={String(tray.slot)}>
+              <SelectItem className="min-h-11 [overflow-wrap:anywhere]" key={`${tray.ams_id}-${tray.slot}`} value={String(tray.slot)}>
                 <span className="flex items-center gap-2">
                   <span
                     className={cn(

@@ -100,17 +100,15 @@ function FilamentRow({
   grams: number | null | undefined;
 }) {
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 text-[13px]">
-      <div className="flex min-w-0 items-center gap-2 text-text-2">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm [overflow-wrap:anywhere]">
+      <div className="flex min-w-0 grow basis-36 items-center gap-2 text-text-2">
         <span className="text-text-2">{icon}</span>
-        <span className="truncate">{label}</span>
+        <span>{label}</span>
       </div>
-      <span className="min-w-[72px] text-right font-mono text-text-0">
-        {formatEstimateLength(millimeters) ?? '—'}
-      </span>
-      <span className="min-w-[72px] text-right font-mono text-text-0">
-        {formatEstimateMass(grams) ?? '—'}
-      </span>
+      <div className="flex min-w-0 flex-wrap gap-x-3 text-right font-mono text-text-0">
+        <span className="min-w-0 sm:min-w-20">{formatEstimateLength(millimeters) ?? '—'}</span>
+        <span className="min-w-0 sm:min-w-20">{formatEstimateMass(grams) ?? '—'}</span>
+      </div>
     </div>
   );
 }
@@ -127,10 +125,10 @@ function TimeRow({
   emphasized?: boolean;
 }) {
   return (
-    <div className="flex items-center gap-3 text-[13px]">
-      <div className={cn('flex min-w-0 flex-1 items-center gap-2', emphasized ? 'text-text-0' : 'text-text-2')}>
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm [overflow-wrap:anywhere]">
+      <div className={cn('flex min-w-0 grow basis-28 items-center gap-2', emphasized ? 'text-text-0' : 'text-text-2')}>
         <span className="text-text-2">{icon}</span>
-        <span className={cn('truncate', emphasized && 'font-semibold')}>{label}</span>
+        <span className={cn(emphasized && 'font-semibold')}>{label}</span>
       </div>
       <span className={cn('font-mono text-text-0', emphasized && 'font-semibold')}>
         {formatEstimateDuration(seconds) ?? '—'}
