@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Lightbulb } from 'lucide-react';
+import { Lightbulb, Loader2 } from 'lucide-react';
 import type { PrinterStatus } from '@/lib/api/types';
 import { setChamberLight } from '@/lib/api/printer-commands';
 import { cn } from '@/lib/utils';
@@ -67,6 +67,9 @@ export function ChamberLightToggle({ printer }: { printer: PrinterStatus }) {
 
   if (!light?.supported) return null;
 
+  const busyTarget = printer.online && pending ? action.target : null;
+  const announceOnly = printer.online && (pending || (!action && reported !== null));
+
   return (
     <div role="group" aria-label="Chamber light"
       className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-1 p-3">
@@ -80,20 +83,24 @@ export function ChamberLightToggle({ printer }: { printer: PrinterStatus }) {
             key={String(target)}
             type="button"
             aria-label={`Turn chamber light ${target ? 'on' : 'off'}`}
+            aria-pressed={reported === null ? undefined : reported === target}
+            aria-busy={busyTarget === target}
             disabled={!printer.online || pending || reported === target}
             onClick={() => void send(target)}
             className={cn(
-              'h-11 min-w-14 rounded-lg border text-sm font-semibold disabled:cursor-not-allowed',
+              'inline-flex h-11 min-w-14 items-center justify-center rounded-lg border text-sm font-semibold disabled:cursor-not-allowed',
               reported === target
                 ? 'border-accent bg-accent/10 text-accent'
                 : 'border-border text-text-0 hover:text-white disabled:opacity-60',
             )}
           >
-            {target ? 'On' : 'Off'}
+            {busyTarget === target
+              ? <Loader2 className="h-4 w-4 motion-safe:animate-spin text-accent" aria-hidden />
+              : target ? 'On' : 'Off'}
           </button>
         ))}
       </div>
-      <p role="status" className="w-full text-sm text-text-1">
+      <p role="status" className={announceOnly ? 'sr-only' : 'w-full text-sm text-text-1'}>
         {printer.online ? describe(action, reported) : 'Printer offline'}
       </p>
     </div>
