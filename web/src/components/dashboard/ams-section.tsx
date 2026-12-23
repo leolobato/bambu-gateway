@@ -99,15 +99,16 @@ function AmsUnitGroup({
   }, [collapsed, storageKey]);
 
   const sorted = [...trays].sort((a, b) => a.slot - b.slot);
+  const activeTray = sorted.find((tray) => tray.slot === activeTrayId);
   const headerLabel = `AMS ${unit.id + 1}`;
 
   return (
     <div className="flex flex-col gap-2">
-      <header className="flex items-center justify-between">
+      <header className="flex flex-wrap items-center justify-between gap-x-2">
         <button
           type="button"
           onClick={() => setCollapsed((v) => !v)}
-          className="flex items-center gap-1.5 text-base font-semibold text-white"
+          className="flex min-h-11 flex-wrap items-center gap-1.5 text-base font-semibold text-white"
           aria-expanded={!collapsed}
         >
           {collapsed ? (
@@ -116,6 +117,9 @@ function AmsUnitGroup({
             <ChevronDown className="w-4 h-4 text-text-1" aria-hidden />
           )}
           {headerLabel}
+          {collapsed && activeTray && (
+            <span className="text-xs text-accent">Tray {activeTray.slot + 1} · In Use</span>
+          )}
         </button>
         {unit.humidity >= 1 && unit.humidity <= 5 && (
           <span
@@ -170,11 +174,11 @@ function ExternalSpoolGroup({
 
   return (
     <div className="flex flex-col gap-2">
-      <header className="flex items-center justify-between">
+      <header className="flex flex-wrap items-center justify-between gap-x-2">
         <button
           type="button"
           onClick={() => setCollapsed((v) => !v)}
-          className="flex items-center gap-1.5 text-base font-semibold text-white"
+          className="flex min-h-11 flex-wrap items-center gap-1.5 text-base font-semibold text-white"
           aria-expanded={!collapsed}
         >
           {collapsed ? (
@@ -183,6 +187,9 @@ function ExternalSpoolGroup({
             <ChevronDown className="w-4 h-4 text-text-1" aria-hidden />
           )}
           External Spool
+          {collapsed && tray.slot === activeTrayId && (
+            <span className="text-xs text-accent">In Use</span>
+          )}
         </button>
       </header>
       {!collapsed && (
