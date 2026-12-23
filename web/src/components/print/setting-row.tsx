@@ -27,21 +27,18 @@ export function SettingRow({
   disabled?: boolean;
 }) {
   return (
-    <div className="flex items-center justify-between gap-4 py-3">
+    <div className="flex flex-col gap-1 py-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
       <span className="text-sm text-text-0">{label}</span>
       <Select value={value} onValueChange={onChange} disabled={disabled}>
         <SelectTrigger
           aria-label={label}
-          className={cn(
-            'h-auto py-1 px-2 max-w-[60%] border-0 bg-transparent text-text-1 text-sm',
-            'focus:ring-0 focus:ring-offset-0',
-          )}
+          className="h-auto min-h-11 gap-2 whitespace-normal text-left sm:w-[60%] [&>svg]:shrink-0"
         >
-          <span className="truncate">{labelFor(value, options)}</span>
+          <div>{labelFor(value, options)}</div>
         </SelectTrigger>
-        <SelectContent>
+        <SelectContent className="max-w-[calc(100vw-2rem)]">
           {options.map((opt) => (
-            <SelectItem key={opt.value} value={opt.value}>
+            <SelectItem className="min-h-11 [overflow-wrap:anywhere]" key={opt.value} value={opt.value}>
               <span className={cn(opt.fromFileMismatch && 'italic text-text-2')}>
                 {opt.label}
                 {opt.fromFileMismatch && ' (from file — different printer)'}

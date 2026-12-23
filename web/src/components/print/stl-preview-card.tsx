@@ -312,7 +312,7 @@ export function StlPreviewCard({
     <div className="flex flex-col gap-4">
       <div className="rounded-2xl border border-line bg-surface-0 p-4 shadow-card">
         <div className="flex items-center justify-between gap-3 pb-3">
-          <div className="text-sm text-text-1 truncate">
+          <div className="text-sm text-text-1 min-w-0">
             <span className="text-text-0 font-semibold">{filename}</span>
             <span className="ml-2">— STL preview</span>
           </div>
@@ -320,6 +320,7 @@ export function StlPreviewCard({
             type="button"
             variant="ghost"
             size="icon"
+            className="size-11 shrink-0"
             onClick={onCancel}
             aria-label="Cancel STL preview"
           >
@@ -328,7 +329,7 @@ export function StlPreviewCard({
         </div>
         <div
           ref={mountRef}
-          className="w-full h-[420px] rounded-xl bg-bg-1 overflow-hidden"
+          className="w-full h-[min(420px,48dvh)] rounded-xl bg-bg-1 overflow-hidden"
         />
         <div className="flex flex-wrap gap-2 pt-3">
           {supportedActions.map((action) => {
@@ -340,7 +341,7 @@ export function StlPreviewCard({
                 type="button"
                 onClick={() => onAction(action)}
                 disabled={applyingAction !== null}
-                className="rounded-full bg-surface-1 hover:bg-surface-2 text-accent border-0 h-9 px-4 text-[13px] font-semibold"
+                className="rounded-full bg-surface-1 hover:bg-surface-2 text-accent border-0 min-h-11 h-auto whitespace-normal px-4 text-[13px] font-semibold"
               >
                 <Icon className="w-4 h-4 mr-1.5" aria-hidden />
                 {busy ? `${label}…` : label}
@@ -359,11 +360,11 @@ export function StlPreviewCard({
         />
       )}
 
-      <div className="grid grid-cols-2 gap-2.5">
+      <div className="grid sm:grid-cols-2 gap-2.5">
         <Button
           type="button"
           onClick={onCancel}
-          className="rounded-full bg-surface-1 hover:bg-surface-2 text-accent border-0 h-11 text-[14px] font-semibold"
+          className="rounded-full bg-surface-1 hover:bg-surface-2 text-accent border-0 min-h-11 h-auto whitespace-normal text-[14px] font-semibold"
         >
           Cancel
         </Button>
@@ -371,7 +372,7 @@ export function StlPreviewCard({
           type="button"
           onClick={onAccept}
           disabled={applyingAction !== null}
-          className="rounded-full bg-gradient-to-r from-accent-strong to-accent text-white border-0 h-11 text-[14px] font-semibold"
+          className="rounded-full bg-gradient-to-r from-accent-strong to-accent text-white border-0 min-h-11 h-auto whitespace-normal text-[14px] font-semibold"
         >
           Accept and continue
         </Button>

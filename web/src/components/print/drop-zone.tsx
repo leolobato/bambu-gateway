@@ -22,10 +22,7 @@ export function DropZoneCard({
           Target printer: <span className="text-text-0">{targetPrinterName}</span>
         </p>
       )}
-      <div className="rounded-2xl border border-dashed border-text-2 bg-card flex flex-col items-center gap-3 py-12 px-6 text-center">
-        <Upload className="w-7 h-7 text-text-1" aria-hidden />
-        <div className="text-[18px] font-semibold text-white">Drop a .3mf or .stl file here</div>
-        <div className="text-sm text-text-1">Or import from your device</div>
+      <div className="rounded-2xl border border-dashed border-text-2 bg-card flex flex-col items-center gap-3 py-8 px-5 sm:py-12 text-center">
         <input
           ref={inputRef}
           type="file"
@@ -41,10 +38,11 @@ export function DropZoneCard({
         <Button
           type="button"
           onClick={() => inputRef.current?.click()}
-          className="mt-2 rounded-full bg-surface-1 hover:bg-surface-2 text-accent border-0 h-10 px-5 text-[14px] font-semibold"
+          className="rounded-full bg-accent-strong hover:bg-accent text-white border-0 h-auto min-h-11 px-5 text-base whitespace-normal font-semibold"
         >
-          Choose file…
+          <Upload aria-hidden /> Choose file…
         </Button>
+        <p className="text-sm text-text-1">Choose or drop a .3mf or .stl file here</p>
       </div>
     </div>
   );

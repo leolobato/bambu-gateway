@@ -94,7 +94,7 @@ export function FilamentParametersCard({ slots }: Props) {
 
   return (
     <Card className="p-4">
-      <div className="flex items-center gap-2 mb-3">
+      <div className="flex flex-wrap items-center gap-2 mb-3">
         <Layers className="size-3.5 text-accent" aria-hidden />
         <span className="text-base font-semibold">Filament settings</span>
         {modifiedCount > 0 && (
@@ -115,12 +115,12 @@ export function FilamentParametersCard({ slots }: Props) {
               setExpandedKey(null);
             }}
           >
-            <SelectTrigger aria-label="Filament slot">
+            <SelectTrigger aria-label="Filament slot" className="h-auto min-h-11 gap-2 whitespace-normal text-left [&>span]:line-clamp-none [&>svg]:shrink-0">
               <SelectValue>{active ? slotLabel(active) : ''}</SelectValue>
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className="max-w-[calc(100vw-2rem)]">
               {slots.map((s) => (
-                <SelectItem key={s.slot} value={String(s.slot)}>
+                <SelectItem className="min-h-11 [overflow-wrap:anywhere]" key={s.slot} value={String(s.slot)}>
                   {slotLabel(s)}
                 </SelectItem>
               ))}
@@ -141,11 +141,12 @@ export function FilamentParametersCard({ slots }: Props) {
         </div>
       ) : loadError ? (
         <Alert variant="destructive">
-          <AlertDescription className="flex items-center justify-between gap-2">
-            <span>Couldn't load filament settings — Retry</span>
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>Couldn't load filament settings</span>
             <Button
               variant="outline"
               size="sm"
+              className="h-auto min-h-11 whitespace-normal"
               onClick={() => {
                 void optionsQuery.refetch();
                 void layoutQuery.refetch();
@@ -169,7 +170,7 @@ export function FilamentParametersCard({ slots }: Props) {
               <h3 className="text-xs font-semibold tracking-wide uppercase text-muted-foreground pb-2">
                 {page}
               </h3>
-              <div className="rounded-lg border border-border/40 overflow-hidden">
+              <div className="rounded-lg border border-border/40 [&_input]:min-h-11 [&_input]:text-base [&_button[aria-expanded]>span:last-child]:max-w-[50%]">
                 {keys.map((key) => {
                   const option = catalogue?.options[key];
                   if (!option) {
@@ -208,7 +209,7 @@ export function FilamentParametersCard({ slots }: Props) {
 
       <Button
         variant="secondary"
-        className="mt-3 w-full"
+        className="mt-3 h-auto min-h-11 w-full whitespace-normal"
         onClick={() => setSheetOpen(true)}
       >
         Show all settings
