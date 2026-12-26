@@ -5,8 +5,7 @@ import {
   SelectTrigger,
 } from '@/components/ui/select';
 import { Card } from '@/components/ui/card';
-import type { PlateInfo, ThreeMFInfo } from '@/lib/api/types';
-import { cn } from '@/lib/utils';
+import type { ThreeMFInfo } from '@/lib/api/types';
 
 export function PlateCard({
   filename,
@@ -28,9 +27,16 @@ export function PlateCard({
   const multiPlate = info.plates.length > 1;
 
   return (
-    <Card className="p-4 bg-card border-border flex gap-4 items-start">
-      <PlateThumb plate={plate} />
-      <div className="flex flex-col gap-2 min-w-0 flex-1">
+    <Card className="p-4 bg-card border-border flex flex-col sm:flex-row gap-3 sm:items-start">
+      {plate?.thumbnail && (
+        <img
+          src={plate.thumbnail}
+          alt={`Plate ${plate.id} preview`}
+          className="self-center shrink-0 size-24 sm:size-32 rounded-xl bg-bg-0 object-contain"
+          draggable={false}
+        />
+      )}
+      <div className="flex flex-col gap-1 min-w-0 sm:flex-1">
         <div className="text-[15px] font-semibold text-white break-words">{filename}</div>
         {multiPlate ? (
           <Select
@@ -40,19 +46,16 @@ export function PlateCard({
           >
             <SelectTrigger
               aria-label="Select plate"
-              className={cn(
-                'h-auto py-1 px-2 w-fit border-0 bg-transparent text-text-1 text-xs',
-                'focus:ring-0 focus:ring-offset-0',
-              )}
+              className="h-auto min-h-11 gap-2 whitespace-normal text-left [&>svg]:shrink-0"
             >
-              <span className="truncate">
+              <div>
                 Plate {plate?.id ?? '—'} of {info.plates.length}
                 {plate?.name ? ` · ${plate.name}` : ''}
-              </span>
+              </div>
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className="max-w-[calc(100vw-2rem)]">
               {info.plates.map((p) => (
-                <SelectItem key={p.id} value={String(p.id)}>
+                <SelectItem className="min-h-11 [overflow-wrap:anywhere]" key={p.id} value={String(p.id)}>
                   Plate {p.id}
                   {p.name ? ` · ${p.name}` : ''}
                   {p.objects.length > 0 ? ` · ${p.objects.length} object${p.objects.length === 1 ? '' : 's'}` : ''}
@@ -71,34 +74,12 @@ export function PlateCard({
         <button
           type="button"
           onClick={onClear}
-          className="self-start text-[12px] font-semibold text-danger hover:underline"
+          disabled={disabled}
+          className="self-start min-h-11 min-w-11 disabled:opacity-50 text-sm font-semibold text-danger hover:underline"
         >
           Clear
         </button>
       </div>
     </Card>
-  );
-}
-
-function PlateThumb({ plate }: { plate: PlateInfo | undefined }) {
-  const hasThumb = !!plate?.thumbnail;
-  return (
-    <div
-      className={cn(
-        'shrink-0 w-[140px] h-[140px] rounded-xl bg-bg-0 overflow-hidden flex items-center justify-center',
-        !hasThumb && 'border border-dashed border-text-2',
-      )}
-    >
-      {hasThumb ? (
-        <img
-          src={plate!.thumbnail}
-          alt={`Plate ${plate!.id} preview`}
-          className="w-full h-full object-contain"
-          draggable={false}
-        />
-      ) : (
-        <span className="text-xs text-text-2">No preview</span>
-      )}
-    </div>
   );
 }

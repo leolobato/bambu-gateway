@@ -46,7 +46,7 @@ export function MachinePicker({
   const currentLabel = options.find((o) => o.value === value)?.label ?? '—';
 
   return (
-    <div className="flex items-center justify-between gap-4 py-3">
+    <div className="flex flex-col gap-1 py-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
       <span className="text-sm text-text-0">{label}</span>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
@@ -55,25 +55,23 @@ export function MachinePicker({
             disabled={disabled}
             aria-label={label}
             className={cn(
-              // Mirrors SelectTrigger's layout (justify-between, max-w-[60%])
-              // so the Machine value left-aligns with Process and Plate type
-              // values on the same card.
-              'flex items-center justify-between gap-2 w-[60%] max-w-[60%] py-1 px-2 rounded-md text-text-1 text-sm',
+              'flex items-center justify-between gap-2 min-h-11 w-full sm:w-[60%] py-2 px-3 rounded-md border border-input text-left text-sm',
               'hover:text-white hover:bg-surface-2 transition-colors duration-fast',
               'disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent',
             )}
           >
-            <span className="truncate">{currentLabel}</span>
+            <span>{currentLabel}</span>
             <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-50" aria-hidden />
           </button>
         </PopoverTrigger>
         <PopoverContent
           align="end"
-          className="w-[320px] p-0 bg-bg-1 border-border"
+          collisionPadding={12}
+          className="w-[320px] max-w-[calc(100vw-2rem)] p-0 bg-bg-1 border-border"
         >
           <Command className="bg-transparent">
-            <CommandInput placeholder="Search machines…" />
-            <CommandList>
+            <CommandInput className="h-11 min-w-0 text-base" aria-label="Search machines" placeholder="Search machines…" />
+            <CommandList className="max-h-[min(300px,calc(var(--radix-popover-content-available-height)-3rem))]">
               <CommandEmpty>No machines match.</CommandEmpty>
               {yours.length > 0 && (
                 <CommandGroup heading="Your printer">
@@ -121,8 +119,8 @@ function MachineRow({
   onSelect: () => void;
 }) {
   return (
-    <CommandItem value={opt.label} onSelect={onSelect} className="flex items-center gap-2">
-      <span className={cn('flex-1 truncate', opt.fromFileMismatch && 'italic text-text-2')}>
+    <CommandItem value={opt.label} onSelect={onSelect} className="flex min-h-11 items-center gap-2">
+      <span className={cn('flex-1 [overflow-wrap:anywhere]', opt.fromFileMismatch && 'italic text-text-2')}>
         {opt.label}
         {opt.fromFileMismatch && ' (from file — different printer)'}
       </span>

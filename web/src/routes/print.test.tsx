@@ -74,13 +74,14 @@ vi.mock('@/lib/api/3mf', () => ({
 
 vi.mock('@/lib/api/slice-jobs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api/slice-jobs')>();
-  return { ...actual, fetchReprintConfig: vi.fn() };
+  return { ...actual, fetchReprintConfig: vi.fn(), submitSliceJob: vi.fn() };
 });
 
 vi.mock('@/lib/api/print', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api/print')>();
   return {
     ...actual,
+    printGcodeFile: vi.fn(),
     printFromJob: vi.fn(async () => ({
       status: 'printing', file_name: 'cube.3mf', printer_id: 'printer-1',
       was_sliced: false, upload_id: null, estimate: null,
@@ -101,9 +102,9 @@ import {
 } from '@/lib/api/slicer-profiles';
 import { createStlDraft } from '@/lib/api/stl-drafts';
 import { parse3mf } from '@/lib/api/3mf';
-import { fetchReprintConfig } from '@/lib/api/slice-jobs';
-import { printFromJob } from '@/lib/api/print';
-import type { ThreeMFInfo } from '@/lib/api/types';
+import { fetchReprintConfig, submitSliceJob } from '@/lib/api/slice-jobs';
+import { printFromJob, printGcodeFile } from '@/lib/api/print';
+import type { PrinterStatus, ThreeMFInfo } from '@/lib/api/types';
 
 function installLocalStorageStub() {
   const values = new Map<string, string>();
@@ -271,6 +272,24 @@ function renderPrintRouteAt(initialEntry: string) {
   );
 }
 
+const printer: PrinterStatus = {
+  id: 'printer-1', name: 'A1 Mini', machine_model: 'GM020', online: true,
+  state: 'idle', stg_cur: 0, stage_name: null, stage_category: null,
+  speed_level: 2, active_tray: null,
+  temperatures: { nozzle_temp: 0, nozzle_target: 0, bed_temp: 0, bed_target: 0 },
+  job: null, hms_codes: [], print_error: 0, error_message: null, camera: null,
+};
+
+const project: ThreeMFInfo = {
+  plates: [{ id: 1, name: 'Front', thumbnail: '', objects: [], used_filament_indices: [0] }],
+  filaments: [{ index: 0, used: true, setting_id: 'GFA00', type: 'PLA', color: 'FFFFFF' }],
+  printer: { printer_settings_id: 'GM020', printer_model: 'A1 Mini', nozzle_diameter: '0.4' },
+  print_profile: { print_settings_id: 'GP000', layer_height: '0.20' },
+  bed_type: 'Cool Plate',
+  has_gcode: false,
+  process_modifications: null,
+};
+
 describe('PrintRoute reprint rehydration', () => {
   beforeAll(() => {
     installLocalStorageStub();
@@ -283,17 +302,7 @@ describe('PrintRoute reprint rehydration', () => {
         { serial: 'printer-1', ip: '10.0.1.10', name: 'A1 Mini', machine_model: 'GM020', default_plate_type: '' },
       ],
     });
-    vi.mocked(listPrinters).mockResolvedValue({
-      printers: [
-        {
-          id: 'printer-1', name: 'A1 Mini', machine_model: 'GM020', online: true,
-          state: 'idle', stg_cur: 0, stage_name: null, stage_category: null,
-          speed_level: 2, active_tray: null,
-          temperatures: { nozzle_temp: 0, nozzle_target: 0, bed_temp: 0, bed_target: 0 },
-          job: null, hms_codes: [], print_error: 0, error_message: null, camera: null,
-        },
-      ],
-    });
+    vi.mocked(listPrinters).mockResolvedValue({ printers: [printer] });
     vi.mocked(getAms).mockResolvedValue({
       printer_id: 'printer-1', trays: [], units: [], vt_tray: null,
       auto_refill_enabled: null, auto_refill_supported: null,
@@ -307,15 +316,7 @@ describe('PrintRoute reprint rehydration', () => {
     vi.mocked(getSlicerPlateTypes).mockResolvedValue([
       { value: 'textured_pei_plate', label: 'Textured PEI Plate' },
     ]);
-    vi.mocked(parse3mf).mockResolvedValue({
-      plates: [{ id: 1, used_filament_indices: [0] }],
-      filaments: [{ index: 0, used: true, setting_id: 'GFA00' }],
-      printer: { printer_settings_id: 'GM020' },
-      print_profile: { print_settings_id: 'GP000' },
-      bed_type: 'Textured PEI Plate',
-      has_gcode: false,
-      process_modifications: null,
-    } as unknown as ThreeMFInfo);
+    vi.mocked(parse3mf).mockResolvedValue({ ...project, bed_type: 'Textured PEI Plate' });
     vi.mocked(fetchReprintConfig).mockResolvedValue({
       job_id: 'job123', filename: 'cube.3mf', printer_id: 'printer-1', machine_profile: 'GM020',
       process_profile: 'GP000', filament_profiles: { '0': { profile_setting_id: 'GFA00', tray_slot: 0 } },
@@ -337,8 +338,33 @@ describe('PrintRoute reprint rehydration', () => {
     renderPrintRouteAt('/print?reprint=job123');
     await waitFor(() => expect(fetchReprintConfig).toHaveBeenCalledWith('job123'));
     expect(await screen.findByText('Preview ready')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /confirm print/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Confirm Print on A1 Mini' })).toBeEnabled();
+    expect(screen.getByText(/Tray 1 \(unavailable\)/)).toBeVisible();
+    expect(printFromJob).not.toHaveBeenCalled();
+    expect(submitSliceJob).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: /edit settings/i })).toBeInTheDocument();
+  });
+
+  test('failed submission keeps the sliced job for an explicit retry', async () => {
+    vi.mocked(printFromJob).mockRejectedValueOnce(new Error('Printer busy'));
+    renderPrintRouteAt('/print?reprint=job123');
+    fireEvent.click(await screen.findByRole('button', { name: /confirm print/i }));
+    expect(await screen.findByText('Could not start print')).toBeVisible();
+    expect(printFromJob).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: /confirm print/i }));
+    expect(await screen.findByText('Print sent to A1 Mini')).toBeVisible();
+    expect(printFromJob).toHaveBeenCalledTimes(2);
+    expect(printFromJob).toHaveBeenLastCalledWith('job123', 'printer-1');
+    expect(submitSliceJob).not.toHaveBeenCalled();
+  });
+
+  test('a saved preview stays available for download while its printer is offline', async () => {
+    vi.mocked(listPrinters).mockResolvedValue({ printers: [{ ...printer, online: false }] });
+    renderPrintRouteAt('/print?reprint=job123');
+    expect(await screen.findByText('A1 Mini is offline.')).toBeVisible();
+    expect(screen.getByRole('button', { name: /confirm print/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Download 3MF' })).toBeEnabled();
+    expect(printFromJob).not.toHaveBeenCalled();
   });
 
   test('Edit settings drops to the editable import state (Preview button shown)', async () => {
@@ -356,7 +382,7 @@ describe('PrintRoute reprint rehydration', () => {
   });
 });
 
-describe('PrintRoute printer default plate', () => {
+describe('PrintRoute 3MF import', () => {
   beforeAll(() => {
     installLocalStorageStub();
   });
@@ -373,18 +399,7 @@ describe('PrintRoute printer default plate', () => {
         },
       ],
     });
-    vi.mocked(listPrinters).mockResolvedValue({
-      printers: [
-        {
-          id: 'printer-1', name: 'A1 Mini', machine_model: 'GM020',
-          default_plate_type: 'textured_pei_plate', online: true,
-          state: 'idle', stg_cur: 0, stage_name: null, stage_category: null,
-          speed_level: 2, active_tray: null,
-          temperatures: { nozzle_temp: 0, nozzle_target: 0, bed_temp: 0, bed_target: 0 },
-          job: null, hms_codes: [], print_error: 0, error_message: null, camera: null,
-        },
-      ],
-    });
+    vi.mocked(listPrinters).mockResolvedValue({ printers: [{ ...printer, default_plate_type: 'textured_pei_plate' }] });
     vi.mocked(getAms).mockResolvedValue({
       printer_id: 'printer-1', trays: [], units: [], vt_tray: null,
       auto_refill_enabled: null, auto_refill_supported: null,
@@ -402,15 +417,7 @@ describe('PrintRoute printer default plate', () => {
       { value: 'cool_plate', label: 'Cool Plate' },
     ]);
     // The 3MF was authored on a Cool Plate.
-    vi.mocked(parse3mf).mockResolvedValue({
-      plates: [{ id: 1, used_filament_indices: [0] }],
-      filaments: [{ index: 0, used: true, setting_id: 'GFA00' }],
-      printer: { printer_settings_id: 'GM020' },
-      print_profile: { print_settings_id: 'GP000' },
-      bed_type: 'Cool Plate',
-      has_gcode: false,
-      process_modifications: null,
-    } as unknown as ThreeMFInfo);
+    vi.mocked(parse3mf).mockResolvedValue(project);
     // Even the resolver keeps the authored Cool Plate — the printer default
     // must still win over it.
     vi.mocked(resolveForMachine).mockResolvedValue({
@@ -423,6 +430,72 @@ describe('PrintRoute printer default plate', () => {
   afterEach(() => {
     window.localStorage.clear();
     vi.clearAllMocks();
+  });
+
+  async function importProject() {
+    const { container } = renderPrintRoute();
+    await screen.findByText('A1 Mini');
+    const file = new File(['<3mf/>'], 'cube.3mf');
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+    return file;
+  }
+
+  test('a parse failure can retry the same file without another pick', async () => {
+    vi.mocked(parse3mf).mockRejectedValueOnce(new Error('Parse unavailable'));
+    const file = await importProject();
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry import' }));
+    expect(await screen.findByRole('button', { name: 'Review print' })).toBeEnabled();
+    expect(screen.getByText('cube.3mf')).toBeVisible();
+    expect(parse3mf).toHaveBeenCalledTimes(2);
+    expect(parse3mf).toHaveBeenLastCalledWith(file);
+  });
+
+  test('direct G-code print waits for confirmation and passes the destination and plate', async () => {
+    vi.mocked(parse3mf).mockResolvedValue({ ...project, has_gcode: true });
+    vi.mocked(printGcodeFile).mockRejectedValueOnce(new Error('Printer busy'));
+    const file = await importProject();
+    fireEvent.click(await screen.findByRole('button', { name: 'Review print' }));
+    expect(printGcodeFile).not.toHaveBeenCalled();
+    expect(submitSliceJob).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Print on A1 Mini' }));
+    expect(await screen.findByText('Could not start print')).toBeVisible();
+    expect(printGcodeFile).toHaveBeenCalledExactlyOnceWith(file, 'printer-1', {}, 1);
+    expect(screen.getByText('cube.3mf')).toBeVisible();
+  });
+
+  test('changing printers in another tab invalidates a direct review', async () => {
+    vi.mocked(listPrinters).mockResolvedValue({
+      printers: [printer, { ...printer, id: 'printer-2', name: 'Second printer' }],
+    });
+    await importProject();
+    fireEvent.click(await screen.findByRole('button', { name: 'Review print' }));
+    expect(screen.getByRole('button', { name: 'Confirm Print on A1 Mini' })).toBeEnabled();
+    fireEvent(window, new StorageEvent('storage', {
+      key: 'bg.active-printer-id', newValue: 'printer-2',
+    }));
+    expect(screen.queryByRole('button', { name: /confirm print/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Review print' }));
+    expect(screen.getByRole('button', { name: 'Confirm Print on Second printer' })).toBeEnabled();
+    expect(submitSliceJob).not.toHaveBeenCalled();
+  });
+
+  test('reviewing or editing an unsliced file never submits it and failed slicing preserves edits', async () => {
+    vi.mocked(submitSliceJob).mockRejectedValueOnce(new Error('Unavailable'));
+    const file = await importProject();
+    fireEvent.click(await screen.findByRole('button', { name: 'Increase copies' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Review print' }));
+    expect(screen.getByText(/2 copies/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit settings' }));
+    expect(submitSliceJob).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Review print' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Print on A1 Mini' }));
+    expect(await screen.findByText('Slicing failed to start')).toBeVisible();
+    expect(screen.getByLabelText('Copies')).toHaveValue(2);
+    expect(submitSliceJob).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      file, copies: 2, printerId: 'printer-1', autoPrint: false,
+    }));
+    expect(printFromJob).not.toHaveBeenCalled();
+    expect(printGcodeFile).not.toHaveBeenCalled();
   });
 
   test("defaults the plate to the active printer's default over the 3MF's authored plate", async () => {

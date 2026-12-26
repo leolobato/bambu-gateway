@@ -174,6 +174,11 @@ export default function PrintRoute() {
   // multi-second window before the state machine moves off `imported`/`previewReady`.
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  // A direct print must be reviewed again if another tab changes the destination.
+  const [reviewPrinterId, setReviewPrinterId] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<BannerData | null>(null);
+  const [importError, setImportError] = useState<{ file: File; message: string } | null>(null);
+
   // Slicer catalogs — load once, don't refetch automatically.
   const machinesQuery = useQuery({
     queryKey: ['slicer', 'machines'],
@@ -196,6 +201,14 @@ export default function PrintRoute() {
   const activePrinter = printers.find((p) => p.id === activePrinterId) ?? printers[0];
   const requestPrinterId = activePrinter?.id ?? activePrinterId ?? null;
   const activePrinterName = activePrinter?.name ?? null;
+  const reviewing = state.kind === 'previewReady' ||
+    (state.kind === 'imported' && !!reviewPrinterId && reviewPrinterId === activePrinter?.id);
+  const canPrint = !!activePrinter?.online && !printersQuery.isError;
+
+  useEffect(() => {
+    if (!reviewing) setReviewPrinterId(null);
+  }, [reviewing]);
+
   // `default_plate_type` is now surfaced on /api/printers (PrinterStatus), so
   // read it directly from the active printer status. When set, it's the
   // highest-precedence plate default in the import flow, winning over the 3MF's
@@ -385,9 +398,9 @@ export default function PrintRoute() {
     [infoForFilamentSlots, filamentMapping, trays, resolveQuery.data, selectedPlateId],
   );
 
-  // Drag-and-drop is active in every state EXCEPT slicing/uploading/importing
-  // (replacing the file mid-stream would be confusing).
+  // Never replace the file while an import, submission, slice or upload is in flight.
   const ddEnabled =
+    !isSubmitting &&
     state.kind !== 'slicing' &&
     state.kind !== 'uploading' &&
     state.kind !== 'importing';
@@ -406,6 +419,7 @@ export default function PrintRoute() {
     setState({ kind: 'importing', file, importId });
     try {
       const info = await parse3mf(file);
+      if (importIdRef.current !== importId) return;
       // Default plate selection.
       const firstPlate = info.plates[0]?.id ?? 1;
       setSelectedPlateId(firstPlate);
@@ -457,6 +471,7 @@ export default function PrintRoute() {
           );
         }
       }
+      if (importIdRef.current !== importId) return;
       setFilamentMapping(initialMapping);
       const banner: BannerData = info.has_gcode
         ? {
@@ -469,13 +484,10 @@ export default function PrintRoute() {
       // resolved by the useEffect watching `settings.process` once the
       // import propagates the new setting_id.
       resetAllProcessOverrides();
-      // Only commit if this import is still the current one. A Cancel
-      // click (or a fresh pick) clears/replaces importIdRef.
-      if (importIdRef.current !== importId) return;
       setState({ kind: 'imported', file, info, banner });
     } catch (err) {
       if (importIdRef.current !== importId) return;
-      toast.error(`Failed to parse 3MF: ${(err as Error).message}`);
+      setImportError({ file, message: `Failed to parse 3MF: ${(err as Error).message}` });
       setState({ kind: 'empty' });
     }
   }, [requestPrinterId, plateTypesQuery.data, activePrinterDefaultPlate, resetAllProcessOverrides, setProcessSheetOpen]);
@@ -587,7 +599,8 @@ export default function PrintRoute() {
   const importStl = useCallback(
     async (file: File) => {
       if (!effectiveMachine || !effectiveProcess) {
-        toast.error('Pick a machine and process before importing STL.');
+        setState({ kind: 'empty' });
+        setImportError({ file, message: 'Pick a machine and process before importing STL.' });
         return;
       }
       setProcessSheetOpen(false);
@@ -616,7 +629,7 @@ export default function PrintRoute() {
         });
       } catch (err) {
         if (importIdRef.current !== importId) return;
-        toast.error(`Failed to import STL: ${(err as Error).message}`);
+        setImportError({ file, message: `Failed to import STL: ${(err as Error).message}` });
         setState({ kind: 'empty' });
       }
     },
@@ -625,6 +638,8 @@ export default function PrintRoute() {
 
   const onDropFile = useCallback(
     (file: File) => {
+      setImportError(null);
+      setUploadError(null);
       const lower = file.name.toLowerCase();
       if (lower.endsWith('.stl')) void importStl(file);
       else void importFile(file);
@@ -638,6 +653,8 @@ export default function PrintRoute() {
   });
 
   function clearImport() {
+    setImportError(null);
+    setUploadError(null);
     sliceAbortRef.current?.abort();
     sliceAbortRef.current = null;
     importIdRef.current = null;
@@ -688,21 +705,14 @@ export default function PrintRoute() {
     return out;
   }
 
-  async function startSlicing(
-    file: File,
-    info: ThreeMFInfo,
-    preview: boolean,
-    source?: {
-      inputToken?: string;
-      filename?: string;
-      previewPngDataUrl?: string | null;
-    },
-  ) {
+  async function startSlicing(input: PrintProject, preview: boolean) {
+    const project = projectFields(input);
     if (!settings.machine || !settings.process) {
       toast.error('Pick a machine and process before slicing.');
       return;
     }
 
+    setUploadError(null);
     // Guard the action buttons until the state machine leaves `imported`/
     // `previewReady` (set false on the error path and once we reach `slicing`).
     setIsSubmitting(true);
@@ -713,15 +723,15 @@ export default function PrintRoute() {
     let job;
     try {
       job = await submitSliceJob({
-        file: source?.inputToken ? undefined : file,
-        inputToken: source?.inputToken,
-        sourceFilename: source?.filename,
-        thumbnailPngDataUrl: source?.previewPngDataUrl ?? undefined,
+        file: project.sourceInputToken ? undefined : project.file,
+        inputToken: project.sourceInputToken,
+        sourceFilename: project.sourceFilename,
+        thumbnailPngDataUrl: project.sourcePreviewPngDataUrl ?? undefined,
         printerId: requestPrinterId ?? undefined,
         plateId: selectedPlateId,
         machineProfile: settings.machine,
         processProfile: settings.process,
-        filamentProfiles: buildFilamentProfilesPayload(info),
+        filamentProfiles: buildFilamentProfilesPayload(project.info),
         plateType: settings.plateType || undefined,
         autoPrint: false,
         processOverrides,
@@ -731,11 +741,7 @@ export default function PrintRoute() {
     } catch (err) {
       setState({
         kind: 'imported',
-        file,
-        info,
-        sourceInputToken: source?.inputToken,
-        sourceFilename: source?.filename,
-        sourcePreviewPngDataUrl: source?.previewPngDataUrl,
+        ...project,
         banner: {
           variant: 'error',
           title: 'Slicing failed to start',
@@ -750,15 +756,11 @@ export default function PrintRoute() {
     setIsSubmitting(false);
     setState({
       kind: 'slicing',
-      file,
-      info,
+      ...project,
       jobId: job.job_id,
       percent: job.progress,
       statusLine: job.phase ?? job.status,
       isPreview: preview,
-      sourceInputToken: source?.inputToken,
-      sourceFilename: source?.filename,
-      sourcePreviewPngDataUrl: source?.previewPngDataUrl,
     });
 
     // Poll the job until terminal. The slice-jobs list at the bottom of the
@@ -774,8 +776,7 @@ export default function PrintRoute() {
         if (ctrl.signal.aborted) return;
         setState({
           kind: 'imported',
-          file,
-          info,
+          ...project,
           banner: {
             variant: 'error',
             title: 'Lost track of slice job',
@@ -784,6 +785,7 @@ export default function PrintRoute() {
         });
         return;
       }
+      if (ctrl.signal.aborted) return;
       setState((cur) =>
         cur.kind === 'slicing' && cur.jobId === current.job_id
           ? {
@@ -797,8 +799,7 @@ export default function PrintRoute() {
       if (current.status === 'failed') {
         setState({
           kind: 'imported',
-          file,
-          info,
+          ...project,
           banner: {
             variant: 'error',
             title: 'Slicing failed',
@@ -808,7 +809,7 @@ export default function PrintRoute() {
         return;
       }
       if (current.status === 'cancelled') {
-        setState({ kind: 'imported', file, info, banner: undefined });
+        setState({ kind: 'imported', ...project });
         return;
       }
       if (current.status === 'ready') {
@@ -817,44 +818,33 @@ export default function PrintRoute() {
           filamentOverrides,
           current.settings_transfer?.filament_overrides_applied ?? undefined,
         );
-        if (preview) {
-          setState({
-            kind: 'previewReady',
-            file,
-            info,
-            jobId: current.job_id,
-            transfer: current.settings_transfer ?? null,
-            estimate: current.estimate ?? null,
-          });
-          return;
-        }
-        // Print intent — kick off the printer upload via /api/print {job_id}
-        await startPrintUploadFromJob(current.job_id, file, info, current.estimate ?? null);
+        const ready = {
+          kind: 'previewReady' as const,
+          ...project,
+          jobId: current.job_id,
+          transfer: current.settings_transfer ?? null,
+          estimate: current.estimate ?? null,
+        };
+        if (preview) setState(ready);
+        else await startPrintUploadFromJob(ready);
         return;
       }
     }
   }
 
-  async function startPrintUploadFromJob(
-    jobId: string,
-    file: File,
-    info: ThreeMFInfo,
-    estimate: PrintEstimate | null,
-  ) {
+  async function startPrintUploadFromJob(preview: Extract<PrintState, { kind: 'previewReady' }>) {
+    const { jobId, estimate } = preview;
+    // Retry the same sliced job without losing the estimate or re-slicing.
+    function restorePreview(title: string, details: string) {
+      setUploadError({ variant: 'error', title, details });
+      setState(preview);
+    }
+
     let resp;
     try {
       resp = await printFromJob(jobId, requestPrinterId ?? undefined);
     } catch (err) {
-      setState({
-        kind: 'imported',
-        file,
-        info,
-        banner: {
-          variant: 'error',
-          title: 'Could not start print',
-          details: (err as Error).message,
-        },
-      });
+      restorePreview('Could not start print', (err as Error).message);
       return;
     }
     queryClient.invalidateQueries({ queryKey: ['slice-jobs'] });
@@ -871,7 +861,7 @@ export default function PrintRoute() {
       return;
     }
     const uploadId = resp.upload_id;
-    setState({ kind: 'uploading', file, info, uploadId, percent: 0 });
+    setState({ kind: 'uploading', ...projectFields(preview), uploadId, percent: 0 });
 
     while (true) {
       await new Promise((r) => setTimeout(r, 500));
@@ -879,16 +869,7 @@ export default function PrintRoute() {
       try {
         progress = await getUploadState(uploadId);
       } catch (err) {
-        setState({
-          kind: 'imported',
-          file,
-          info,
-          banner: {
-            variant: 'error',
-            title: 'Upload tracking failed',
-            details: (err as Error).message,
-          },
-        });
+        restorePreview('Upload tracking failed. Check the printer before retrying.', (err as Error).message);
         return;
       }
       setState((cur) =>
@@ -908,30 +889,29 @@ export default function PrintRoute() {
         return;
       }
       if (progress.status === 'cancelled') {
-        setState({ kind: 'imported', file, info, banner: undefined });
+        setState(preview);
         return;
       }
       if (progress.status === 'failed') {
-        setState({
-          kind: 'imported',
-          file,
-          info,
-          banner: {
-            variant: 'error',
-            title: 'Upload failed',
-            details: progress.error ?? 'Unknown error',
-          },
-        });
+        restorePreview('Upload failed', progress.error ?? 'Unknown error');
         return;
       }
     }
   }
 
   async function confirmPrint() {
+    if (!reviewing || !canPrint || isSubmitting) return;
+    setUploadError(null);
+    if (state.kind === 'imported') {
+      if (state.info.has_gcode) await startGcodePrint(state.file, state.info);
+      else await startSlicing(state, false);
+      setReviewPrinterId(null);
+      return;
+    }
     if (state.kind !== 'previewReady') return;
     setIsSubmitting(true);
     try {
-      await startPrintUploadFromJob(state.jobId, state.file, state.info, state.estimate);
+      await startPrintUploadFromJob(state);
     } finally {
       setIsSubmitting(false);
     }
@@ -1015,7 +995,7 @@ export default function PrintRoute() {
     const jobId = state.jobId;
     sliceAbortRef.current?.abort();
     sliceAbortRef.current = null;
-    setState({ kind: 'imported', file: state.file, info: state.info, banner: undefined });
+    setState({ kind: 'imported', ...projectFields(state) });
     // Best-effort: also tell the gateway to drop the job.
     void cancelSliceJob(jobId)
       .catch(() => {
@@ -1029,7 +1009,7 @@ export default function PrintRoute() {
   async function cancelUploading() {
     if (state.kind !== 'uploading') return;
     if (!state.uploadId) {
-      setState({ kind: 'imported', file: state.file, info: state.info, banner: undefined });
+      setState({ kind: 'imported', ...projectFields(state) });
       return;
     }
     try {
@@ -1122,7 +1102,10 @@ export default function PrintRoute() {
         }
       }
     } catch (err) {
-      toast.error(`Print failed: ${(err as Error).message}`);
+      setState({
+        kind: 'imported', file, info,
+        banner: { variant: 'error', title: 'Could not start print', details: (err as Error).message },
+      });
     } finally {
       setIsSubmitting(false);
     }
@@ -1203,10 +1186,18 @@ export default function PrintRoute() {
       .map((p) => ({ value: p.value, label: p.label }));
   }, [plateTypesQuery.data]);
 
+  const plate = infoForFilamentSlots?.plates.find((p) => p.id === selectedPlateId);
+  const destination = activePrinterName || activePrinter?.id;
+  const directGcode = state.kind === 'imported' && state.info.has_gcode;
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (reviewing) reviewHeading.current?.focus();
+  }, [reviewing]);
+
   // --- Render ---
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex min-w-0 flex-col gap-4 [overflow-wrap:anywhere]">
       <DropOverlay visible={dragging} />
 
       <header>
@@ -1214,7 +1205,27 @@ export default function PrintRoute() {
       </header>
 
       {state.kind === 'empty' && (
-        <DropZoneCard onFile={onDropFile} targetPrinterName={activePrinterName} />
+        <>
+          {importError && (
+            <div className="grid gap-2">
+              <InfoBanner variant="error" title={importError.file.name} message={importError.message} />
+              {importError.file.name.toLowerCase().endsWith('.stl') && (
+                <SlicingSettingsGroup
+                  settings={{ ...settings, machine: effectiveMachine, process: effectiveProcess }}
+                  onChange={setSettings}
+                  machineOptions={machineOptions}
+                  processOptions={processOptions}
+                  plateTypeOptions={plateTypeOptions}
+                  activeMachineModel={activePrinter?.machine_model || null}
+                />
+              )}
+              <Button className={secondaryAction} onClick={() => onDropFile(importError.file)}>
+                Retry import
+              </Button>
+            </div>
+          )}
+          <DropZoneCard onFile={onDropFile} targetPrinterName={destination ?? null} />
+        </>
       )}
 
       {state.kind === 'importing' && (
@@ -1262,99 +1273,136 @@ export default function PrintRoute() {
       )}
 
       {(state.kind === 'imported' || state.kind === 'previewReady') && (
-        <div className={cn('flex flex-col gap-5')}>
-          <PlateCard
-            filename={state.file.name}
-            info={state.info}
-            selectedPlateId={selectedPlateId}
-            onSelectPlate={setSelectedPlateId}
-            onClear={clearImport}
-            disabled={state.kind === 'previewReady'}
-          />
-          <SlicingSettingsGroup
-            settings={settings}
-            onChange={setSettings}
-            machineOptions={machineOptions}
-            processOptions={processOptions}
-            plateTypeOptions={plateTypeOptions}
-            activeMachineModel={activePrinter?.machine_model || null}
-            disabled={state.kind === 'previewReady'}
-          />
-          <ProcessParametersCard modifications={state.info.process_modifications ?? null} />
-          {filamentSlots.length > 0 && <FilamentParametersCard slots={filamentSlots} />}
+        <div className="flex flex-col gap-3 [&_button]:min-h-11">
+          {reviewing ? (
+            <>
+              <h2 ref={reviewHeading} tabIndex={-1} className="text-lg font-semibold">
+                {state.kind === 'previewReady' ? 'Preview ready' : 'Review print'}
+              </h2>
+              <div className="flex flex-wrap items-center gap-3 rounded-2xl border bg-card p-4">
+                {state.kind === 'previewReady' ? (
+                  <PreviewThumbnail key={state.jobId} jobId={state.jobId} />
+                ) : (plate?.thumbnail || state.sourcePreviewPngDataUrl) && (
+                  <img
+                    src={plate?.thumbnail || state.sourcePreviewPngDataUrl || undefined}
+                    alt={`Plate ${selectedPlateId} preview`}
+                    className="size-24 rounded-xl object-contain"
+                  />
+                )}
+                <div className="min-w-0 grow basis-48 space-y-1 text-sm">
+                  <p className="font-semibold">{state.file.name}</p>
+                  <p>Plate {selectedPlateId}{plate?.name && ` · ${plate.name}`}</p>
+                  {directGcode ? (
+                    <p>Print the existing G-code as-is. Slicing settings and copies will be ignored.</p>
+                  ) : (
+                    <>
+                      <p>{settings.copies} {settings.copies === 1 ? 'copy' : 'copies'}
+                        {settings.plateType && ` · ${plateTypeOptions.find((o) => o.value === settings.plateType)?.label ?? settings.plateType}`}
+                      </p>
+                      <p className="text-text-1">
+                        {machineOptions.find((o) => o.value === settings.machine)?.label ?? settings.machine}
+                        {' · '}
+                        {processOptions.find((o) => o.value === settings.process)?.label ?? settings.process}
+                      </p>
+                    </>
+                  )}
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <PlateCard
+                filename={state.file.name}
+                info={state.info}
+                selectedPlateId={selectedPlateId}
+                onSelectPlate={setSelectedPlateId}
+                onClear={clearImport}
+                disabled={isSubmitting}
+              />
+              <SlicingSettingsGroup
+                settings={settings}
+                onChange={setSettings}
+                machineOptions={machineOptions}
+                processOptions={processOptions}
+                plateTypeOptions={plateTypeOptions}
+                activeMachineModel={activePrinter?.machine_model || null}
+                disabled={isSubmitting}
+              />
+              <details
+                open={!!state.info.process_modifications?.modifiedKeys.length ||
+                  Object.keys(processOverrides).length > 0 || Object.keys(filamentOverrides).length > 0}
+              >
+                <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold">
+                  {filamentSlots.length ? 'Process and filament settings' : 'Process settings'}
+                </summary>
+                <div className="grid min-w-0 grid-cols-1 gap-3">
+                  <ProcessParametersCard modifications={state.info.process_modifications ?? null} />
+                  {filamentSlots.length > 0 && <FilamentParametersCard slots={filamentSlots} />}
+                </div>
+              </details>
+              <ProcessAllSheet modifications={state.info.process_modifications ?? null} />
+            </>
+          )}
           <FilamentsGroup
             projectFilaments={state.info.filaments}
-            usedFilamentIndices={
-              state.info.plates.find((p) => p.id === selectedPlateId)?.used_filament_indices ?? null
-            }
+            usedFilamentIndices={plate?.used_filament_indices ?? null}
             trays={trays}
             mapping={filamentMapping}
             onChange={setFilamentMapping}
-            disabled={state.kind === 'previewReady'}
+            disabled={reviewing || isSubmitting}
           />
-          {state.kind === 'imported' && state.banner && (
-            <InfoBanner
-              variant={state.banner.variant}
-              title={state.banner.title}
-              message={state.banner.message}
-              details={state.banner.details}
-            />
+          {state.kind === 'imported' && !reviewing && state.banner && (
+            <InfoBanner {...state.banner} />
           )}
           {state.kind === 'previewReady' && (
             <>
-              <InfoBanner
-                variant="success"
-                title="Preview ready"
-                message="Review the sliced file, then confirm the print."
-              />
-              <PreviewThumbnail jobId={state.jobId} />
               <PrintEstimationCard estimate={state.estimate} />
               <SettingsTransferNote info={state.transfer} />
+              {uploadError && <InfoBanner {...uploadError} />}
             </>
           )}
+          {reviewing && state.kind === 'imported' && !directGcode && (
+            <p className="text-sm text-text-1">
+              Confirmation starts slicing and sends the result automatically. Choose Preview in settings to see an estimate first.
+            </p>
+          )}
+          {!canPrint && (
+            <p role="status" className="text-sm text-warm">
+              {printersQuery.isError ? 'Printer status unavailable.' :
+                destination ? `${destination} is offline.` : 'No printer available.'}
+            </p>
+          )}
           <ActionButtons
-            kind={state.kind}
+            reviewing={reviewing}
+            destination={destination}
+            canPrint={canPrint}
             submitting={isSubmitting}
-            onPreview={() => startSlicing(state.file, state.info, true, stateSourceFields(state))}
-            onPrint={() =>
-              state.kind === 'imported' && state.info.has_gcode
-                ? startGcodePrint(state.file, state.info)
-                : startSlicing(state.file, state.info, false, stateSourceFields(state))
-            }
-            onReslice={() => startSlicing(state.file, state.info, true, stateSourceFields(state))}
+            onPreview={() => startSlicing(state, true)}
+            onReview={() => setReviewPrinterId(activePrinter.id)}
             onConfirmPrint={confirmPrint}
-            onDownload={downloadPreview}
-            onEdit={() =>
-              state.kind === 'previewReady' &&
-              setState({ kind: 'imported', file: state.file, info: state.info })
-            }
+            onDownload={state.kind === 'previewReady' ? downloadPreview : undefined}
+            onEdit={() => {
+              setReviewPrinterId(null);
+              setUploadError(null);
+              if (state.kind === 'previewReady') {
+                setState({ kind: 'imported', ...projectFields(state) });
+              }
+            }}
+            onClear={clearImport}
           />
-          <ProcessAllSheet modifications={state.info.process_modifications ?? null} />
         </div>
       )}
     </div>
   );
 }
 
-function stateSourceFields(state: PrintState): {
-  inputToken?: string;
-  filename?: string;
-  previewPngDataUrl?: string | null;
-} | undefined {
-  if (
-    state.kind === 'imported' ||
-    state.kind === 'slicing' ||
-    state.kind === 'previewReady' ||
-    state.kind === 'uploading'
-  ) {
-    if (!state.sourceInputToken) return undefined;
-    return {
-      inputToken: state.sourceInputToken,
-      filename: state.sourceFilename,
-      previewPngDataUrl: state.sourcePreviewPngDataUrl,
-    };
-  }
-  return undefined;
+type PrintProject = Extract<PrintState, { kind: 'imported' | 'previewReady' | 'uploading' | 'slicing' }>;
+
+// Materialized STLs have an empty File. Keep their token through preview,
+// editing, cancellation and failures so a retry submits the original model.
+function projectFields(state: PrintProject) {
+  const { file, info, sourceInputToken, sourceFilename, sourcePreviewPngDataUrl } = state;
+  return { file, info, sourceInputToken, sourceFilename, sourcePreviewPngDataUrl };
 }
 
 function PrintSentReceipt({
@@ -1378,18 +1426,18 @@ function PrintSentReceipt({
       />
       {jobId && <PreviewThumbnail jobId={jobId} />}
       <PrintEstimationCard estimate={estimate} />
-      <div className="grid grid-cols-2 gap-2.5">
+      <div className="grid sm:grid-cols-2 gap-2.5">
         <Button
           type="button"
           onClick={onAnother}
-          className="rounded-full bg-surface-1 hover:bg-surface-2 text-accent border-0 h-11 text-[14px] font-semibold"
+          className={secondaryAction}
         >
           Print another
         </Button>
         <Button
           type="button"
           onClick={onDashboard}
-          className="rounded-full bg-gradient-to-r from-accent-strong to-accent text-white border-0 h-11 text-[14px] font-semibold"
+          className={primaryAction}
         >
           Dashboard
         </Button>
@@ -1405,8 +1453,7 @@ function PreviewThumbnail({ jobId }: { jobId: string }) {
     <div className="flex justify-center">
       <img
         src={sliceJobThumbnailUrl(jobId)}
-        alt=""
-        aria-hidden
+        alt="Sliced plate preview"
         onError={() => setHidden(true)}
         className="h-24 w-24 rounded-md border border-line bg-bg-1 object-contain"
         loading="lazy"
@@ -1415,96 +1462,78 @@ function PreviewThumbnail({ jobId }: { jobId: string }) {
   );
 }
 
+const action = 'h-auto min-h-11 min-w-0 whitespace-normal rounded-full border-0 px-3 text-sm font-semibold';
+const primaryAction = cn(action, 'bg-gradient-to-r from-accent-strong to-accent text-white');
+const secondaryAction = cn(action, 'bg-surface-1 hover:bg-surface-2 text-accent');
+
 function ActionButtons({
-  kind,
+  reviewing,
+  destination,
+  canPrint,
   submitting,
   onPreview,
-  onPrint,
-  onReslice,
+  onReview,
   onConfirmPrint,
   onDownload,
   onEdit,
+  onClear,
 }: {
-  kind: 'imported' | 'previewReady';
+  reviewing: boolean;
+  destination?: string;
+  canPrint: boolean;
   submitting: boolean;
   onPreview: () => void;
-  onPrint: () => void;
-  onReslice: () => void;
+  onReview: () => void;
   onConfirmPrint: () => void;
-  onDownload: () => void;
+  onDownload?: () => void;
   onEdit: () => void;
+  onClear: () => void;
 }) {
-  if (kind === 'imported') {
+  if (!reviewing) {
     return (
       <div className="grid grid-cols-2 gap-2.5">
-        <Button
-          type="button"
-          onClick={onPreview}
-          disabled={submitting}
-          className="rounded-full bg-surface-1 hover:bg-surface-2 text-accent border-0 h-11 text-[14px] font-semibold"
-        >
-          ◉ Preview
+        <Button type="button" onClick={onPreview} disabled={submitting} className={secondaryAction}>
+          Preview
         </Button>
-        <Button
-          type="button"
-          onClick={onPrint}
-          disabled={submitting}
-          className="rounded-full bg-gradient-to-r from-accent-strong to-accent text-white border-0 h-11 text-[14px] font-semibold"
-        >
-          {submitting ? (
-            <>
-              <Loader2 className="w-4 h-4 mr-1.5 animate-spin" aria-hidden /> Starting…
-            </>
-          ) : (
-            '⎙ Print'
-          )}
+        <Button type="button" onClick={onReview} disabled={submitting || !canPrint} className={primaryAction}>
+          {submitting ? 'Starting…' : 'Review print'}
         </Button>
       </div>
     );
   }
-  // previewReady — Edit settings | Re-slice | Download 3MF, then Confirm Print.
+
   return (
-    <div className="flex flex-col gap-2.5">
-      <div className="grid grid-cols-3 gap-2.5">
-        <Button
-          type="button"
-          onClick={onEdit}
-          disabled={submitting}
-          className="rounded-full bg-surface-1 hover:bg-surface-2 text-accent border-0 h-11 text-[14px] font-semibold"
-        >
-          Edit settings
-        </Button>
-        <Button
-          type="button"
-          onClick={onReslice}
-          disabled={submitting}
-          className="rounded-full bg-surface-1 hover:bg-surface-2 text-accent border-0 h-11 text-[14px] font-semibold"
-        >
-          <RotateCcw className="w-4 h-4 mr-1.5" aria-hidden /> Re-slice
-        </Button>
-        <Button
-          type="button"
-          onClick={onDownload}
-          disabled={submitting}
-          className="rounded-full bg-surface-1 hover:bg-surface-2 text-accent border-0 h-11 text-[14px] font-semibold"
-        >
-          Download 3MF
-        </Button>
-      </div>
+    <div className="grid gap-2.5">
       <Button
         type="button"
         onClick={onConfirmPrint}
-        disabled={submitting}
-        className="rounded-full bg-gradient-to-r from-accent-strong to-accent text-white border-0 h-11 text-[14px] font-semibold"
+        disabled={submitting || !canPrint}
+        className={primaryAction}
       >
         {submitting ? (
-          <>
-            <Loader2 className="w-4 h-4 mr-1.5 animate-spin" aria-hidden /> Starting…
-          </>
+          <><Loader2 className="animate-spin" aria-hidden /> Starting…</>
         ) : (
-          'Confirm Print'
+          <span>Confirm Print{destination && ` on ${destination}`}</span>
         )}
       </Button>
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-[repeat(auto-fit,minmax(8rem,1fr))]">
+        <Button type="button" onClick={onEdit} disabled={submitting} className={secondaryAction}>
+          Edit settings
+        </Button>
+        {onDownload && (
+          <>
+            <Button type="button" onClick={onPreview} disabled={submitting} className={secondaryAction}>
+              <RotateCcw aria-hidden /> Re-slice
+            </Button>
+            <Button type="button" onClick={onDownload} disabled={submitting} className={secondaryAction}>
+              Download 3MF
+            </Button>
+          </>
+        )}
+        <Button type="button" onClick={onClear} disabled={submitting} className={secondaryAction}>
+          Clear
+        </Button>
+      </div>
     </div>
   );
 }
