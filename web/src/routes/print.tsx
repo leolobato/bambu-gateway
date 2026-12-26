@@ -13,6 +13,7 @@ import { ProcessParametersCard } from '@/components/print/process-parameters-car
 import { ProcessAllSheet } from '@/components/print/process-all-sheet';
 import { FilamentParametersCard } from '@/components/print/filament-parameters-card';
 import { InfoBanner } from '@/components/print/info-banner';
+import { SettingsDetails } from '@/components/print/settings-details';
 import { SlicingProgressCard } from '@/components/print/slicing-progress-card';
 import { ImportingCard } from '@/components/print/importing-card';
 import { SettingsTransferNote } from '@/components/print/settings-transfer-note';
@@ -1328,8 +1329,8 @@ export default function PrintRoute() {
                 activeMachineModel={activePrinter?.machine_model || null}
                 disabled={isSubmitting}
               />
-              <details
-                open={!!state.info.process_modifications?.modifiedKeys.length ||
+              <SettingsDetails
+                hasCustomSettings={!!state.info.process_modifications?.modifiedKeys.length ||
                   Object.keys(processOverrides).length > 0 || Object.keys(filamentOverrides).length > 0}
               >
                 <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold">
@@ -1339,7 +1340,7 @@ export default function PrintRoute() {
                   <ProcessParametersCard modifications={state.info.process_modifications ?? null} />
                   {filamentSlots.length > 0 && <FilamentParametersCard slots={filamentSlots} />}
                 </div>
-              </details>
+              </SettingsDetails>
               <ProcessAllSheet modifications={state.info.process_modifications ?? null} />
             </>
           )}

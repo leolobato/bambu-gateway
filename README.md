@@ -204,6 +204,15 @@ Disable caching of media and deny cross-origin embeds. Use trusted forwarded
 headers only from the proxy. Verify unauthenticated requests cannot start a
 camera, inspect a certificate or fetch media. Generation IDs grant no access rights.
 
+If P2S playback or certificate checks fail with **"Same origin required"**
+(403) behind an HTTPS proxy, Gateway is not trusting the proxy's headers. Make
+the proxy send the original `Host` and `X-Forwarded-Proto: https`, and set the
+`FORWARDED_ALLOW_IPS` environment variable to the proxy's IP address as seen by
+Gateway (comma-separated for several). Only `127.0.0.1` is trusted by default,
+so this is usually needed when Gateway or the proxy runs in Docker. Outside
+Docker, export it in the shell or service definition: `.env` is not read for
+this variable.
+
 The SPA reads `GET /api/web/printers`. For native client compatibility,
 **legacy printer list and detail responses can expose LAN access codes and
 addresses**. On a browser-only ingress block GET and HEAD for the exact

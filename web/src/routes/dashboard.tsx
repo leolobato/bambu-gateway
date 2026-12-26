@@ -32,8 +32,10 @@ export default function DashboardRoute() {
     retry: false,
   });
 
-  // Keep the alert mounted while polling after an initial failure.
-  const amsUnavailable = amsQuery.isError || (amsQuery.isPending && amsQuery.errorUpdatedAt > 0);
+  // Only alert when there is nothing to show: a failed poll must not replace
+  // loaded trays (or close an open tray sheet). The timestamp check keeps the
+  // alert mounted while polling after an initial failure.
+  const amsUnavailable = !amsQuery.data && (amsQuery.isError || amsQuery.errorUpdatedAt > 0);
   const printers = printersQuery.data?.printers ?? [];
 
   // Default-pick the first printer once the list arrives, or recover when the
