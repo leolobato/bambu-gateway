@@ -42,7 +42,7 @@ export function StatChip({
         </span>
         {chevron && <ChevronRight className="w-3.5 h-3.5 text-text-2" aria-hidden />}
       </div>
-      <div className={cn('flex items-baseline gap-1 font-mono tabular-nums', VALUE_COLOR[variant])}>
+      <div className={cn('flex flex-wrap items-baseline gap-1 font-mono tabular-nums', VALUE_COLOR[variant])}>
         <span className="text-[22px] font-bold leading-none">{value}</span>
         {unit && <span className="text-[13px] font-normal text-text-2">{unit}</span>}
       </div>

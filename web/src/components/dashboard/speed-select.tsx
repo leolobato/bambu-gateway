@@ -58,7 +58,7 @@ export function SpeedSelect({ printer }: { printer: PrinterStatus }) {
   return (
     <div
       className={cn(
-        'flex flex-col gap-1.5 p-3 rounded-xl bg-card text-left',
+        'col-span-2 sm:col-span-1 flex flex-col gap-1.5 p-3 rounded-xl bg-card text-left',
         offline && 'opacity-60',
       )}
     >
@@ -75,18 +75,13 @@ export function SpeedSelect({ printer }: { printer: PrinterStatus }) {
       >
         <SelectTrigger
           aria-label="Print speed"
-          className={cn(
-            'h-auto p-0 border-0 bg-transparent text-accent font-mono tabular-nums',
-            'focus:ring-0 focus:ring-offset-0',
-          )}
+          className="h-auto min-h-11 p-0 border-0 bg-transparent text-accent font-mono tabular-nums"
         >
-          <span className="flex items-baseline gap-1">
-            <span className="text-[22px] font-bold leading-none">{currentLabel}</span>
-          </span>
+          <span className="text-[22px] font-bold">{currentLabel}</span>
         </SelectTrigger>
         <SelectContent>
           {SPEED_OPTIONS.map((opt) => (
-            <SelectItem key={opt.value} value={String(opt.value)}>
+            <SelectItem className="min-h-11" key={opt.value} value={String(opt.value)}>
               {opt.label}
             </SelectItem>
           ))}
