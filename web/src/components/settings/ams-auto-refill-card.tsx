@@ -56,7 +56,9 @@ export function AmsAutoRefillCard({
           <div className="mt-0.5 text-xs text-text-1">{detail}</div>
         </div>
       </div>
+      {/* Transparent borders enlarge the hit area without stretching the track or thumb. */}
       <Switch
+        className="h-11 w-11 border-x-4 border-y-[12px] p-0.5 bg-clip-padding shadow-none"
         checked={reportedEnabled}
         disabled={disabled}
         onCheckedChange={(next) => mutation.mutate(next)}

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { MoreHorizontal } from 'lucide-react';
 import { toast } from 'sonner';
@@ -48,9 +48,10 @@ export function PrinterRow({
   printer: PrinterConfigResponse;
   /** Live status from /api/printers; may be undefined while loading. */
   liveStatus: PrinterStatus | undefined;
-  onEdit: () => void;
+  onEdit: (trigger: HTMLButtonElement | null) => void;
 }) {
   const queryClient = useQueryClient();
+  const actionsRef = useRef<HTMLButtonElement>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const amsQuery = useQuery({
     queryKey: ['ams', printer.serial],
@@ -86,19 +87,25 @@ export function PrinterRow({
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
+                ref={actionsRef}
                 type="button"
                 variant="ghost"
-                className="h-8 w-8 p-0 text-text-1 hover:text-white"
+                className="h-11 w-11 md:h-8 md:w-8 p-0 text-text-1 hover:text-white"
                 aria-label={`Actions for ${printer.name || printer.serial}`}
               >
                 <MoreHorizontal className="w-4 h-4" aria-hidden />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="bg-bg-1 border-border">
-              <DropdownMenuItem onSelect={onEdit}>Edit</DropdownMenuItem>
+              <DropdownMenuItem
+                className="min-h-11 md:min-h-0"
+                onSelect={() => onEdit(actionsRef.current)}
+              >
+                Edit
+              </DropdownMenuItem>
               <DropdownMenuItem
                 onSelect={() => setConfirmOpen(true)}
-                className="text-danger focus:text-danger focus:bg-danger/10"
+                className="min-h-11 md:min-h-0 text-danger focus:text-danger focus:bg-danger/10"
               >
                 Delete
               </DropdownMenuItem>
@@ -115,7 +122,13 @@ export function PrinterRow({
         />
       </div>
       <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-        <AlertDialogContent>
+        <AlertDialogContent
+          className="dialog-content max-w-[min(28rem,calc(100%_-_2*var(--gutter-x)))] [overflow-wrap:anywhere]"
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            actionsRef.current?.focus();
+          }}
+        >
           <AlertDialogHeader>
             <AlertDialogTitle>
               Remove {printer.name || printer.serial}?
@@ -126,14 +139,14 @@ export function PrinterRow({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={remove.isPending}>Keep</AlertDialogCancel>
+            <AlertDialogCancel className="min-h-11" disabled={remove.isPending}>Keep</AlertDialogCancel>
             <AlertDialogAction
               onClick={(e) => {
                 e.preventDefault();
                 remove.mutate();
               }}
               disabled={remove.isPending}
-              className="bg-danger text-white hover:bg-danger/90"
+              className="min-h-11 bg-danger text-white hover:bg-danger/90"
             >
               {remove.isPending ? 'Removing…' : 'Remove'}
             </AlertDialogAction>
