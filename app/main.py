@@ -19,7 +19,9 @@ import httpx
 
 from fastapi import Body, FastAPI, Form, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+
+from app import camera_trust, hls_camera
 from fastapi.staticfiles import StaticFiles
 
 from app.apns_client import ApnsClient
@@ -70,6 +72,7 @@ from app.models import (
     PrinterConfigResponse,
     PrinterDetailResponse,
     PrinterListResponse,
+    WebPrinterListResponse,
     PrintEstimate,
     PrintResponse,
     PrintSessionResponse,
@@ -632,6 +635,7 @@ async def lifespan(app: FastAPI):
             configs,
             status_change_callback=status_change_callback,
             cloud_mode=cloud_active,
+            rtsps_camera_enabled=settings.bambu_rtsps_camera_enabled,
         )
         printer_service.start()
         # Create the slicer client up front: cloud discovery (below) uses it to
@@ -743,6 +747,7 @@ async def get_capabilities():
         live_activities=settings.push_enabled,
         cloud=getattr(app.state, "cloud_host", None) is not None,
         version=app.version,
+        rtsps_camera=printer_service.hls_enabled,
     )
 
 
@@ -867,6 +872,12 @@ async def cancel_upload(upload_id: str):
         raise HTTPException(status_code=404, detail="Upload not found")
     state.cancel()
     return {"status": "cancelled"}
+
+
+@app.get("/api/web/printers", response_model=WebPrinterListResponse)
+async def list_web_printers(response: Response):
+    response.headers["Cache-Control"] = "private, no-store"
+    return WebPrinterListResponse(printers=printer_service.web_statuses())
 
 
 @app.get("/api/printers", response_model=PrinterListResponse)
@@ -1235,12 +1246,120 @@ async def set_printer_light(printer_id: str, body: LightRequest):
 @app.get("/api/printers/{printer_id}/camera/status", response_model=CameraStatusResponse)
 async def get_camera_status(printer_id: str):
     pid = _resolve_printer_id(printer_id)
+    if printer_service.hls_supported(pid):
+        session = printer_service.get_hls_session(pid)
+        if session:
+            return session.status()
+        return CameraStatusResponse(state="idle", playback="hls")
     if printer_service.get_status(pid) is None:
         raise HTTPException(status_code=404, detail=f"Printer {pid} not found")
     proxy = printer_service.get_camera_proxy(pid)
     if proxy is None:
-        return CameraStatusResponse(state="unsupported", error=None, last_frame_at=None)
-    return CameraStatusResponse(**proxy.status())
+        return CameraStatusResponse(state="unsupported")
+    return CameraStatusResponse(playback="mjpeg", **proxy.status())
+
+
+_MEDIA_HEADERS = {
+    "Cache-Control": "private, no-store",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "X-Content-Type-Options": "nosniff",
+}
+_media_slots = asyncio.Semaphore(12)
+
+
+def _media_error(code: int, detail: str, **headers):
+    return JSONResponse({"detail": detail}, status_code=code,
+                        headers={**_MEDIA_HEADERS, **headers})
+
+
+def _same_origin(request: Request) -> bool:
+    expected = f"{request.url.scheme}://{request.url.netloc}"
+    origin = request.headers.get("origin")
+    if request.method == "POST" and not origin:
+        return False
+    if origin is not None and origin != expected:
+        return False
+    if request.headers.get("sec-fetch-site", "same-origin") != "same-origin":
+        return False
+    referer = request.headers.get("referer")
+    return not referer or referer.startswith(expected + "/")
+
+
+@app.post("/api/printers/{printer_id}/camera/certificate/inspect", response_model=camera_trust.Certificate)
+async def inspect_camera_certificate(printer_id: str, request: Request):
+    if not _same_origin(request):
+        return _media_error(403, "Same origin required")
+    try:
+        result = await printer_service.inspect_camera(printer_id)
+    except camera_trust.TrustError as exc:
+        return _media_error(exc.status, str(exc))
+    return JSONResponse(result.model_dump(mode="json"), headers=_MEDIA_HEADERS)
+
+
+@app.post("/api/printers/{printer_id}/camera/hls/start")
+async def start_hls(printer_id: str, request: Request):
+    if not _same_origin(request):
+        return _media_error(403, "Same origin required")
+    if not printer_service.hls_supported(printer_id):
+        return _media_error(404, "Camera unavailable")
+    status = printer_service.get_status(printer_id)
+    if not status or not status.online:
+        return _media_error(409, "Printer offline")
+    session = printer_service.get_hls_session(printer_id, create=True)
+    try:
+        await session.ensure_started()
+    except hls_camera.Busy:
+        return _media_error(503, "Camera busy", **{"Retry-After": "5"})
+    state = session.status()
+    return JSONResponse(state.model_dump(), headers=_MEDIA_HEADERS,
+                        status_code=200 if state.state == "streaming" else 202)
+
+
+class _MediaResponse(Response):
+    async def __call__(self, scope, receive, send):
+        if _media_slots.locked():
+            busy = _media_error(503, "Camera busy", **{"Retry-After": "1"})
+            return await busy(scope, receive, send)
+        async with _media_slots:
+            await asyncio.wait_for(super().__call__(scope, receive, send), timeout=10)
+
+
+@app.api_route("/api/printers/{printer_id}/camera/hls/{generation}/{name}",
+               methods=["GET", "HEAD"])
+async def hls_media(printer_id: str, generation: str, name: str, request: Request):
+    if not _same_origin(request):
+        return _media_error(403, "Same origin required")
+    playlist = name == "index.m3u8"
+    if (not re.fullmatch("[a-f0-9]{32}", generation)
+            or not (playlist or hls_camera.ASSET.fullmatch(name))
+            or not printer_service.hls_supported(printer_id)):
+        return _media_error(404, "Camera unavailable")
+    session = printer_service.get_hls_session(printer_id)
+    if not session:
+        return _media_error(410, "Camera session expired")
+    data = (session.get_playlist(generation) if playlist
+            else session.get_asset(generation, name))
+    if not data:
+        return _media_error(410, "Media expired")
+    mime = ("application/vnd.apple.mpegurl" if playlist else
+            "video/mp4" if name == "init.mp4" else "video/iso.segment")
+    headers = _MEDIA_HEADERS.copy()
+    code = 200
+    if not playlist:
+        headers["Accept-Ranges"] = "bytes"
+        if "range" in request.headers:
+            span = hls_camera.byte_range(request.headers["range"], len(data))
+            if span is None:
+                return _media_error(416, "Invalid range",
+                                    **{"Content-Range": f"bytes */{len(data)}"})
+            start, end = span
+            code = 206
+            headers["Content-Range"] = f"bytes {start}-{end}/{len(data)}"
+            data = memoryview(data)[start:end+1]
+    headers["Content-Length"] = str(len(data))
+    session.touch()
+    return _MediaResponse(b"" if request.method == "HEAD" else data, status_code=code,
+                          media_type=mime, headers=headers)
 
 
 @app.get("/api/printers/{printer_id}/camera/stream.mjpg")

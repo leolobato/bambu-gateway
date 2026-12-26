@@ -1,29 +1,29 @@
+import { Link } from 'react-router-dom';
 import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, Loader2, Maximize2 } from 'lucide-react';
 import type { PrinterStatus } from '@/lib/api/types';
 import { cameraStreamUrl, getCameraStatus } from '@/lib/api/camera';
 import { cn } from '@/lib/utils';
+import { HlsFeed } from './hls-feed';
 
 export function CameraFeed({ printer }: { printer: PrinterStatus }) {
   const camera = printer.camera;
-  const transport = camera?.transport ?? null;
-  const supported = transport === 'tcp_jpeg';
-
-  if (!camera) return <Placeholder text="Camera not available for this printer." />;
-  if (!supported) {
-    return (
-      <Placeholder
-        text={
-          transport === 'rtsps'
-            ? "RTSPS cameras (X1 family) aren't supported in the web UI yet."
-            : 'Camera not available for this printer.'
-        }
-      />
-    );
+  if (camera?.transport === 'tcp_jpeg') {
+    return <SupportedFeed printerId={printer.id} online={printer.online} />;
   }
+  if (!printer.online) return <Placeholder printer={printer} text="Printer offline." />;
+  if (camera?.playback === 'hls') return <HlsFeed key={printer.id} printerId={printer.id} />;
 
-  return <SupportedFeed printerId={printer.id} online={printer.online} />;
+  const reasons = {
+    disabled: 'P2S video is disabled on this gateway.',
+    dependency: 'This gateway needs the optional P2S camera package.',
+    address: 'Configure a private LAN address for the camera.',
+    model: 'This camera model is not supported in the browser.',
+  };
+  const text = camera ? reasons[camera.unavailable ?? 'model']
+    : 'Camera unavailable. Check the printer model, LAN address and access code in Settings.';
+  return <Placeholder printer={printer} text={text} />;
 }
 
 function SupportedFeed({ printerId, online }: { printerId: string; online: boolean }) {
@@ -117,10 +117,14 @@ function FailedOverlay({ message, onRetry }: { message: string; onRetry: () => v
   );
 }
 
-function Placeholder({ text }: { text: string }) {
+function Placeholder({ printer, text }: { printer: PrinterStatus; text: string }) {
   return (
-    <div className="w-full aspect-video bg-surface-1 border border-border rounded-xl flex items-center justify-center text-sm text-text-1 px-6 text-center">
-      {text}
+    <div className="rounded-xl border border-border bg-surface-1 px-4 pt-4 pb-1 text-sm text-text-1">
+      <p className="font-semibold text-white">{printer.online ? printer.state : 'Offline'}</p>
+      <p>{text}</p>
+      <Link className="inline-flex min-h-11 items-center font-semibold underline" to="/">
+        View dashboard
+      </Link>
     </div>
   );
 }

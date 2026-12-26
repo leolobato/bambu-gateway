@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     bambu_printer_access_code: str = ""
     bambu_printer_serial: str = ""
 
+    bambu_rtsps_camera_enabled: bool = False
+
     # Server
     server_host: str = "0.0.0.0"
     server_port: int = 4844

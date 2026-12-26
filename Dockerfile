@@ -55,6 +55,12 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+ARG WITH_RTSPS_CAMERA=0
+COPY requirements-camera.txt .
+RUN if [ "$WITH_RTSPS_CAMERA" = "1" ]; then \
+      pip install --no-cache-dir --only-binary=:all: -r requirements-camera.txt; \
+    fi
+
 COPY app/ app/
 
 # Overlay the frontend build output from stage 1
