@@ -72,6 +72,24 @@ test('dispatch does not change the reported state or permit duplicate taps', asy
     ]);
 });
 
+test('a retained last reading stays selected without confirming the requested change', async () => {
+  vi.useFakeTimers();
+  const light = setup(true);
+  await act(async () => { fireEvent.click(light.off); });
+  await act(() => vi.advanceTimersByTimeAsync(6_000));
+  light.report(true);
+  expect(light.on).toHaveAttribute('aria-pressed', 'true');
+  expect(light.off).toHaveAttribute('aria-busy', 'true');
+  await act(() => vi.advanceTimersByTimeAsync(4_000));
+  expect(light.status).toHaveTextContent('No confirmation');
+  expect(light.on).toHaveAttribute('aria-pressed', 'true');
+  expect(light.off).toBeEnabled();
+  light.report(false);
+  expect(light.status).toHaveTextContent(/^Off$/);
+  expect(light.off).toHaveAttribute('aria-pressed', 'true');
+  expect(light.fetch).toHaveBeenCalledOnce();
+});
+
 test('missing reports allow explicit commands, bounded waiting and late confirmation', async () => {
   vi.useFakeTimers();
   const light = setup(null);

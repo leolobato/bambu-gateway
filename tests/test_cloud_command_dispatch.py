@@ -145,7 +145,7 @@ def test_light_route_dispatches_to_cloud(cloud_control_app):
     resp = cloud_control_app.post(path, json={"on": True})
     assert resp.status_code == 200, resp.text
     assert resp.json()["confirmed"] is None
-    assert light.on is None
+    assert light.on is False
 
 
 def test_auto_refill_route_dispatches_to_cloud(cloud_control_app):

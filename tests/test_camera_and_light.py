@@ -305,7 +305,11 @@ async def test_cloud_light_uses_only_matching_reports():
         })
 
     def assert_state(expected):
-        assert service.get_status("fixture").camera.chamber_light.on is expected
+        # iOS needs a boolean even before the first cloud report. The web
+        # control can show unknown until the printer supplies a reading.
+        native = service.get_all_statuses()[0].camera.chamber_light
+        assert native.on is (False if expected is None else expected)
+        assert service.web_statuses()[0].camera.chamber_light.on is expected
 
     assert_state(None)
     await report("on", serial="other")
@@ -323,26 +327,85 @@ async def test_cloud_light_uses_only_matching_reports():
     assert_state(False)
 
 
-def test_light_expires_independently_of_other_telemetry(monkeypatch):
-    from types import SimpleNamespace
-    from app import chamber_light
+def test_lan_light_survives_partial_reports_beyond_two_minutes():
+    from freezegun import freeze_time
 
-    now = 1.0
-    monkeypatch.setattr(chamber_light, "time", SimpleNamespace(monotonic=lambda: now))
     client = _make_client()
+    with freeze_time("2025-01-01") as clock:
+        client._update_status({"lights_report": [{"node": "chamber_light", "mode": "on"}]})
+        for _ in range(5):
+            clock.tick(30)
+            client._update_status({"nozzle_temper": 25})
+            assert client.chamber_light_on is True
+        client._update_status({"lights_report": [
+            {"node": "work_light", "mode": "off"}, {"node": "chamber_light", "mode": ""},
+        ]})
+        assert client.chamber_light_on is True
+
+
+@pytest.fixture
+async def lan_light(monkeypatch):
+    import httpx
+    from app import main
+
+    service = PrinterService([PrinterConfig(
+        ip="192.0.2.1", access_code="fixture", serial="P01", machine_model="X1C",
+    )])
+    monkeypatch.setattr(main, "printer_service", service)
+    client = service.get_client("P01")
+    monkeypatch.setattr(client, "ensure_connected", lambda **kwargs: True)
+    client._status.online = True
+    published = []
+    monkeypatch.setattr(client, "publish", published.append)
     client._update_status({"lights_report": [{"node": "chamber_light", "mode": "on"}]})
-    now += chamber_light.ChamberLightState.MAX_AGE_SECONDS + 1
-    client._update_status({"nozzle_temper": 25, "lights_report": [
-        {"node": "work_light", "mode": "on"}, {"node": "chamber_light", "mode": ""},
-    ]})
-    assert client.chamber_light_on is None
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app),
+                                 base_url="http://test") as http:
+        yield http, client, published
+    await service.stop_async()
 
 
-def test_light_keeps_report_arriving_during_dispatch():
-    import time
+async def test_light_command_keeps_native_reading_and_requests_refresh(lan_light):
+    http, client, published = lan_light
+    response = await http.post("/api/printers/P01/light", json={"on": False})
+    assert response.status_code == 200
+    assert response.json()["confirmed"] is None
+    command, refresh = published
+    assert command["system"]["led_mode"] == "off"
+    assert refresh["pushing"]["command"] == "pushall"
 
-    client = _make_client()
-    started = time.monotonic()
+    async def assert_reading(expected):
+        for path in ("/api/printers", "/api/web/printers"):
+            printer = (await http.get(path)).json()["printers"][0]
+            assert printer["camera"]["chamber_light"]["on"] is expected
+
+    await assert_reading(True)
+    client._update_status({"nozzle_temper": 25})
+    await assert_reading(True)
     client._update_status({"lights_report": [{"node": "chamber_light", "mode": "off"}]})
-    client.chamber_light.discard_before(started)
+    await assert_reading(False)
+
+
+async def test_light_keeps_report_during_dispatch_even_if_refresh_fails(lan_light, monkeypatch):
+    http, client, published = lan_light
+
+    def publish(payload):
+        published.append(payload)
+        if "pushing" in payload:
+            raise ConnectionError("refresh unavailable")
+        client._update_status({"lights_report": [{"node": "chamber_light", "mode": "off"}]})
+
+    monkeypatch.setattr(client, "publish", publish)
+    response = await http.post("/api/printers/P01/light", json={"on": False})
+    assert response.status_code == 200
+    assert response.json()["confirmed"] is None
     assert client.chamber_light_on is False
+    assert len(published) == 2
+
+
+async def test_failed_light_command_does_not_request_refresh(lan_light):
+    http, client, published = lan_light
+    client._status.online = False
+    response = await http.post("/api/printers/P01/light", json={"on": False})
+    assert response.status_code == 409
+    assert published == []
+    assert client.chamber_light_on is True

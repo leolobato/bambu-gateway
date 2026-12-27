@@ -902,7 +902,7 @@ class BambuMQTTClient:
 
     @property
     def chamber_light_on(self) -> bool | None:
-        """Most recent chamber light state, if known and fresh."""
+        """Last reported chamber light state, or None before the first report."""
         return self.chamber_light.on
 
     def send_start_drying(
