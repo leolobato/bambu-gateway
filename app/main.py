@@ -2136,6 +2136,11 @@ async def slicer_resolve_for_machine(body: _ResolveForMachineBody):
 
 @app.post("/api/parse-3mf")
 async def parse_3mf_file(file: UploadFile, plate_id: int | None = None):
+    if slicer_client is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Slicer not configured: ORCASLICER_API_URL not set",
+        )
     if not file.filename or not file.filename.lower().endswith(".3mf"):
         raise HTTPException(status_code=400, detail="File must be a .3mf file")
 
@@ -2473,6 +2478,12 @@ async def print_file(
     # Validate file
     if not file or not file.filename or not file.filename.lower().endswith(".3mf"):
         raise HTTPException(status_code=400, detail="File must be a .3mf file")
+    # Even an already-sliced 3MF is read by the slicer.
+    if slicer_client is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Slicer not configured: ORCASLICER_API_URL not set",
+        )
 
     file_data = await file.read()
 
