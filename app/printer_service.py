@@ -536,11 +536,13 @@ class PrinterService:
         transport = _classify_camera_transport(config.machine_model)
         if transport is None:
             return status
-        # Chamber-light control works on both transports; the live on/off state
-        # comes from the LAN client's lights_report. The cloud relay doesn't
-        # deliver that report, so the state defaults to False there (the toggle
-        # still works — only the readback is approximate).
-        light_on = client.chamber_light_on if client is not None else False
+        if client is not None:
+            light_on = client.chamber_light_on
+        else:
+            # Native iOS hides the toggle for null. Keep the historical cloud
+            # default until the first report, only on the native endpoints.
+            cloud = self.get_cloud_client(status.id)
+            light_on = bool(getattr(cloud, "chamber_light_on", None))
         status.camera = CameraInfo(
             ip=config.ip,
             access_code=config.access_code,

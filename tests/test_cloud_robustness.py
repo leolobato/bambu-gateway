@@ -57,19 +57,21 @@ def test_light_route_dispatches_to_cloud(cloud_app_factory):
     with cloud_app_factory(
         printers=[{"serial": "DEV1", "ip": "10.0.0.9"}],
     ) as client:
+        before = len(_requests(client.rpc_record_file))
         resp = client.post(
             "/api/printers/DEV1/light", json={"on": True},
         )
         assert resp.status_code == 200, resp.text
 
-        sends = [
-            r for r in _requests(client.rpc_record_file)
-            if r["method"] == "send_message"
+        light, version, refresh = [
+            json.loads(r["params"]["payload"])
+            for r in _requests(client.rpc_record_file)[before:]
+            if r["method"] == "send_message" and r["params"]["dev_id"] == "DEV1"
         ]
-        assert sends, "light command never reached the cloud relay"
-        payload = json.loads(sends[-1]["params"]["payload"])
-        assert payload["system"]["command"] == "ledctrl"
-        assert payload["system"]["led_mode"] == "on"
+        assert light["system"]["command"] == "ledctrl"
+        assert light["system"]["led_mode"] == "on"
+        assert version["info"]["command"] == "get_version"
+        assert refresh["pushing"]["command"] == "pushall"
 
 
 def test_supervisor_restarts_dead_plugin_host(cloud_app_factory, monkeypatch):

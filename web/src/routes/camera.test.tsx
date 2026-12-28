@@ -39,9 +39,10 @@ test('picker switches the feed while light support remains independent', async (
     <PrinterProvider><CameraRoute /></PrinterProvider>
   </QueryClientProvider></MemoryRouter>);
   expect(await screen.findByText('Playing P')).toBeVisible();
-  expect(screen.getByRole('button', { name: 'Chamber light' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Turn chamber light on' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Turn chamber light off' })).toBeDisabled();
   fireEvent.click(screen.getByRole('tab', { name: 'A1' }));
   expect(screen.queryByText('Playing P')).toBeNull();
   expect(screen.getByRole('img')).toHaveAttribute('src', expect.stringContaining('/A/camera/stream.mjpg'));
-  expect(screen.queryByRole('button', { name: 'Chamber light' })).toBeNull();
+  expect(screen.queryByRole('group', { name: 'Chamber light' })).toBeNull();
 });

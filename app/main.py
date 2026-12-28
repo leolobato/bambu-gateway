@@ -1233,7 +1233,7 @@ async def set_print_speed(printer_id: str, body: SpeedRequest):
 
 @app.post("/api/printers/{printer_id}/light", response_model=CommandResponse)
 async def set_printer_light(printer_id: str, body: LightRequest):
-    return await _run_control_command(
+    result = await _run_control_command(
         printer_id,
         f"light:{body.node}:{'on' if body.on else 'off'}",
         build_light_command(body.on, node=body.node),
@@ -1241,6 +1241,15 @@ async def set_printer_light(printer_id: str, body: LightRequest):
             pid, body.on, node=body.node,
         ),
     )
+    # Only lights_report changes the reading. A missed refresh must not
+    # turn an already dispatched command into a failure or trigger a retry.
+    try:
+        await asyncio.wait_for(
+            printer_service.kick_status_refresh(result.printer_id), timeout=2.0,
+        )
+    except Exception:
+        logger.warning("Status refresh failed after light command")
+    return result
 
 
 @app.get("/api/printers/{printer_id}/camera/status", response_model=CameraStatusResponse)
