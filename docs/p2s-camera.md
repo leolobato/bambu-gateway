@@ -1,9 +1,82 @@
 # Optional P2S browser camera
 
-This extends the [original camera tab](superpowers/specs/2026-04-28-webui-camera-tab-design.md).
-See [operator setup and ingress requirements](../README.md#browser-cameras).
+Gateway can show the P2S camera in the browser by streaming its H.264 video over
+HLS, without transcoding. This extends the
+[original camera tab](superpowers/specs/2026-04-28-webui-camera-tab-design.md).
 Treat hardware compatibility and latency as experimental until measured on
 the target firmware and browser.
+
+## Setup
+
+Enable local camera sharing on the printer. Gateway needs the printer’s
+private IPv4 address, serial number and access code. Allow Gateway to reach
+TCP ports **8883** and **322** on the printer. If discovery leaves the address
+blank, set it in **Settings → Printers → Edit**.
+
+P2S playback is off by default. Use one Gateway process, a private configuration
+directory and [authenticated access](#access-and-proxies). For Docker,
+build with PyAV and enable the feature at runtime.
+
+```sh
+docker build --build-arg WITH_RTSPS_CAMERA=1 -t bambu-gateway:camera .
+docker run --rm -p 127.0.0.1:4844:4844 -v "$PWD/data:/data" \
+  -e BAMBU_RTSPS_CAMERA_ENABLED=true bambu-gateway:camera
+```
+
+For source installs, in the project's virtual environment run
+
+```sh
+python -m pip install -r requirements.txt
+python -m pip install --only-binary=:all: -r requirements-camera.txt
+(cd web && npm ci --no-audit && npm run build)
+BAMBU_RTSPS_CAMERA_ENABLED=true python -m app
+```
+
+Select the P2S in **Camera**. Gateway automatically verifies the Bambu
+certificate chain and checks the printer serial on port 8883. The camera on
+port 322 must present the same certificate before Gateway sends its first
+RTSP request. Gateway repeats these checks on every connection, including
+after certificate renewal.
+
+Safari uses native HLS. Other supported browsers use hls.js with Media Source
+Extensions. Allow several seconds for the first six segments to buffer.
+To disable P2S playback, set `BAMBU_RTSPS_CAMERA_ENABLED=false` and restart
+Gateway.
+
+## Check a P2S camera certificate
+
+In **Settings → Advanced → Camera certificates**, choose **View certificate**
+next to the printer. This checks the connection and shows the verified printer
+serial, issuer, validity dates and SHA-256 fingerprint without starting video.
+
+If verification fails, Gateway blocks playback. Check the printer address
+and serial, both LAN ports and the Gateway clock, then select **Check again**.
+
+## Access and proxies
+
+The gateway relies on **trusted ingress**. Restrict direct access to the
+backend, require authenticated HTTPS for the entire UI and API, rate-limit
+requests, and preserve the public Host, scheme, Origin, cookies, HEAD and Range.
+Disable caching of media and deny cross-origin embeds. Use trusted forwarded
+headers only from the proxy. Verify unauthenticated requests cannot start a
+camera, inspect a certificate or fetch media. Generation IDs grant no access rights.
+
+If P2S playback or certificate checks fail with **"Same origin required"**
+(403) behind an HTTPS proxy, Gateway is not trusting the proxy's headers. Make
+the proxy send the original `Host` and `X-Forwarded-Proto: https`, and set the
+`FORWARDED_ALLOW_IPS` environment variable to the proxy's IP address as seen by
+Gateway (comma-separated for several). Only `127.0.0.1` is trusted by default,
+so this is usually needed when Gateway or the proxy runs in Docker. Outside
+Docker, export it in the shell or service definition: `.env` is not read for
+this variable.
+
+The SPA reads `GET /api/web/printers`. For native client compatibility,
+**legacy printer list and detail responses can expose LAN access codes and
+addresses**. On a browser-only ingress block GET and HEAD for the exact
+`/api/printers` and `/api/printers/{id}` paths, including normalized trailing
+slashes. Keep nested camera routes accessible to authorized users. Settings
+still exposes printer configuration to authorized administrators. If you
+cannot restrict the legacy endpoints appropriately, keep the service private.
 
 ## Automatic camera verification
 
