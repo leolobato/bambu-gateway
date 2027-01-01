@@ -62,9 +62,11 @@ which first demonstrated authenticating and driving cloud printers through that
 plugin on Linux. The plugin binary is downloaded from Bambu's CDN and verified (ELF magic
 + SHA-256 manifest + pinned ABI version) before use.
 
-Gateway restarts the plugin process if it dies, and requests a full status from
-each printer regularly. A cloud printer shows as offline when it stops
-reporting.
+Gateway restarts the plugin process if it dies, its reader stops, or two
+successive event polls time out without an intervening RPC reply. Recovery
+waits for active print submissions to finish or time out and never replays
+them. Gateway requests a full status from each printer regularly. A cloud
+printer shows as offline when it stops reporting.
 
 | Variable | Default | Description |
 |----------|---------|-------------|

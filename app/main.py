@@ -509,20 +509,19 @@ async def _start_cloud(app: FastAPI, stack: AsyncExitStack, configs) -> bool:
         logger.info("Bambu cloud: no user signed in — waiting for login")
 
     async def _cloud_supervisor() -> None:
-        # Restart the plugin host when it dies or its stdout reader stops.
-        # Either leaves every call() failing while nothing else notices: the
-        # EventPump just retries, the cached AMS/status freezes and the
-        # printer still reads online — that went unnoticed for hours in
-        # production until a container restart. Only host health triggers a
-        # restart; stale printer reports don't (a powered-off printer looks
-        # the same and would cause a restart loop).
+        # Only host health triggers a restart. A powered-off printer can
+        # stop reporting while the plugin still answers every poll.
         check_secs = float(_os.environ.get("BAMBU_CLOUD_SUPERVISOR_SECS", "5"))
         backoff = 5.0
         while True:
             await asyncio.sleep(check_secs)
             if host.is_healthy:
                 continue
-            logger.error("Bambu plugin host is down — restarting it")
+            # A stalled host may still be uploading. Let the submission finish
+            # or time out before replacing it. Never replay a print request.
+            if any(client.submission_in_flight for client in cloud_clients.values()):
+                continue
+            logger.error("Bambu plugin host is unhealthy — restarting it")
             try:
                 await host.restart()
                 await _boot_host()
