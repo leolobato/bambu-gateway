@@ -52,6 +52,7 @@ class PluginHost:
         self._pending: dict[int, asyncio.Future] = {}
         self._next_id = 0
         self._closed = False
+        self._missed_polls = 0
         self._lock = asyncio.Lock()
 
     async def __aenter__(self) -> "PluginHost":
@@ -80,6 +81,7 @@ class PluginHost:
             # orphan holding a second plugin/cloud connection.
             start_new_session=True,
         )
+        self._missed_polls = 0
         self._reader_task = asyncio.create_task(
             self._read_loop(), name="bambu-cloud-host-reader"
         )
@@ -89,17 +91,14 @@ class PluginHost:
 
     @property
     def is_healthy(self) -> bool:
-        """True while the subprocess runs AND its stdout is being read.
-
-        Either one failing makes every ``call()`` fail, and nothing else
-        notices — callers like the EventPump just retry forever.
-        """
+        """A live process and reader can still be stuck inside a plugin RPC."""
         return (
             not self._closed
             and self._proc is not None
             and self._proc.returncode is None
             and self._reader_task is not None
             and not self._reader_task.done()
+            and self._missed_polls < 2
         )
 
     async def restart(self) -> None:
@@ -164,22 +163,25 @@ class PluginHost:
             self._next_id += 1
             rid = self._next_id
 
-        fut: asyncio.Future = asyncio.get_running_loop().create_future()
-        self._pending[rid] = fut
-
         request = {"id": rid, "method": method, "params": params}
         line = (json.dumps(request) + "\n").encode("utf-8")
+        proc = self._proc
+        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._pending[rid] = fut
         try:
-            assert self._proc.stdin is not None
-            self._proc.stdin.write(line)
-            await self._proc.stdin.drain()
+            # A wedged host can also fill its stdin pipe and block drain().
+            async with asyncio.timeout(timeout):
+                assert proc.stdin is not None
+                proc.stdin.write(line)
+                await proc.stdin.drain()
+                return await fut
         except (BrokenPipeError, ConnectionResetError) as exc:
-            self._pending.pop(rid, None)
             raise PluginHostError(f"host stdin closed: {exc}") from exc
-
-        try:
-            return await asyncio.wait_for(fut, timeout=timeout)
         except asyncio.TimeoutError:
+            # Only the sequential event pump is a heartbeat. Several concurrent
+            # callers timing out behind one slow RPC are not independent misses.
+            if method == "bridge.poll_events" and proc is self._proc:
+                self._missed_polls += 1
             raise PluginHostError(
                 f"RPC {method} timed out after {timeout:g}s"
             ) from None
@@ -187,6 +189,7 @@ class PluginHost:
             # Covers timeout AND caller cancellation: a late reply for this id
             # then finds no waiter instead of a cancelled future.
             self._pending.pop(rid, None)
+            fut.cancel()
 
     async def _read_loop(self) -> None:
         assert self._proc is not None and self._proc.stdout is not None
@@ -230,6 +233,9 @@ class PluginHost:
             logger.error("non-object frame from host: %r", raw[:200])
             return
         rid = msg.get("id")
+        # A late reply also proves the host is making progress.
+        if isinstance(rid, int) and ("result" in msg or "error" in msg):
+            self._missed_polls = 0
         fut = self._pending.pop(rid, None) if rid is not None else None
         if fut is None:
             logger.warning("unmatched response id=%r", rid)

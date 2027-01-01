@@ -108,6 +108,41 @@ async def test_plugin_host_call_times_out(fake_host_cmd):
         assert "timed out" in str(exc_info.value)
 
 
+async def test_poll_timeout_includes_blocked_stdin(fake_host_cmd, monkeypatch):
+    async with PluginHost(cmd=fake_host_cmd) as host:
+        async def blocked_drain():
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(host._proc.stdin, "drain", blocked_drain)
+        with pytest.raises(PluginHostError, match="timed out"):
+            await asyncio.wait_for(
+                host.call("bridge.poll_events", {}, timeout=0.05), timeout=1.0,
+            )
+        assert not host._pending
+
+
+async def test_plugin_host_detects_stalled_polling(fake_host_cmd):
+    async with PluginHost(
+        cmd=fake_host_cmd, env={"FAKE_HOST_HANG_METHOD": "bridge.poll_events"},
+    ) as host:
+        async def missed_poll():
+            with pytest.raises(PluginHostError, match="timed out"):
+                await host.call("bridge.poll_events", {}, timeout=0.05)
+
+        await host.call("echo", {})
+        await missed_poll()
+        assert host.is_healthy
+        await host.call("echo", {})
+        await missed_poll()
+        assert host.is_healthy
+        await missed_poll()
+        assert host._proc.returncode is None
+        assert not host._reader_task.done()
+        assert not host.is_healthy
+        await host.restart()
+        assert host.is_healthy
+
+
 async def test_plugin_host_survives_reply_to_cancelled_call(fake_host_cmd):
     """A caller cancelled mid-RPC leaves its future cancelled. When the host's
     late reply arrives, the reader must not crash on set_result of a done

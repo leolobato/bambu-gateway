@@ -148,6 +148,7 @@ def _dispatch(method: str, params: dict) -> dict:
 
 def main() -> int:
     print("fake bambu_cloud_host: started", file=sys.stderr, flush=True)
+    stalled = False
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -158,6 +159,8 @@ def main() -> int:
             rid = req.get("id", -1)
             method = req["method"]
             params = req.get("params", {})
+            if stalled:
+                continue
             if method == os.environ.get("FAKE_HOST_HANG_METHOD"):
                 continue  # swallow the request — simulates a wedged host
             # Test-only hooks, kept out of _dispatch (and out of the
@@ -175,6 +178,8 @@ def main() -> int:
                 print(json.dumps({"id": rid, "result": {"ok": True}}), flush=True)
                 continue
             result = _dispatch(method, params)
+            if method == os.environ.get("FAKE_HOST_STALL_AFTER"):
+                stalled = True
             print(json.dumps({"id": rid, "result": result}), flush=True)
         except Exception as exc:
             print(

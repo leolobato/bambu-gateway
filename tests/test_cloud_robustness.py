@@ -74,6 +74,53 @@ def test_light_route_dispatches_to_cloud(cloud_app_factory):
         assert refresh["pushing"]["command"] == "pushall"
 
 
+def test_supervisor_recovers_stalled_host_after_submission(cloud_app_factory, monkeypatch):
+    import time
+
+    from app.cloud.plugin_host import PluginHost
+
+    original_call = PluginHost.call
+
+    async def fast_poll(self, method, params, **kwargs):
+        if method == "bridge.poll_events":
+            kwargs["timeout"] = 0.1
+        return await original_call(self, method, params, **kwargs)
+
+    monkeypatch.setattr(PluginHost, "call", fast_poll)
+    monkeypatch.setenv("BAMBU_CLOUD_SUPERVISOR_SECS", "0.05")
+    with cloud_app_factory(
+        printers=[{"serial": "DEVS", "ip": "10.0.0.5"}],
+        fake_env={
+            "FAKE_HOST_USER_LOGGED_IN": "1",
+            "FAKE_HOST_STALL_AFTER": "start_print",
+        },
+    ) as client:
+        host = client.app.state.cloud_host
+        printer = client.app.state.cloud_printers["DEVS"]
+
+        async def submit_while_stalled():
+            submission = printer.submit_print(
+                print_params={"dev_id": "DEVS"}, progress_timeout=1.2,
+            )
+            frames = [frame async for frame in submission]
+            assert host._proc.pid == original_pid
+            assert not host.is_healthy
+            return frames[-1]
+
+        original_pid = host._proc.pid
+        assert client.portal.call(submit_while_stalled)["code"] == -99
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            methods = [r["method"] for r in _requests(client.rpc_record_file)]
+            if methods.count("add_subscribe") >= 2 and host.is_healthy:
+                break
+            time.sleep(0.05)
+        assert methods.count("start_print") == 1
+        assert methods.count("init_plugin") == 2
+        assert methods.count("add_subscribe") >= 2
+        assert host.is_healthy
+
+
 def test_supervisor_restarts_dead_plugin_host(cloud_app_factory, monkeypatch):
     """A host process that dies mid-session must be respawned and re-booted
     (init + re-subscribe) without a gateway restart — otherwise the cached

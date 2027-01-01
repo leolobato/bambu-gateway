@@ -99,6 +99,10 @@ class CloudPrinterClient:
     def serial(self) -> str:
         return self._dev_id
 
+    @property
+    def submission_in_flight(self) -> bool:
+        return self._progress is not None
+
     def attach_host(self, host) -> None:
         self._host = host
 
@@ -330,7 +334,7 @@ class CloudPrinterClient:
         """
         from app.cloud.error_codes import error_message
 
-        if self._progress is not None:
+        if self.submission_in_flight:
             # A submission is already running; reject without disturbing it so
             # the HTTP layer returns 409 (a double-click, typically) instead of
             # crashing with a 500.
